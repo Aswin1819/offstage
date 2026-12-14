@@ -75,7 +75,10 @@ Then, in Claude Code:
 ```
 
 The plugin pins the beta build. Its launcher (`bin\offstage-mcp.cmd`) runs
-`install.ps1 -BinaryOnly` to verify or repair the pinned payload. Managed
+`install.ps1 -BinaryOnly` to verify or repair the pinned payload. When the
+payload is already installed, the launcher starts the server at once and runs
+this check in a hidden background process. The new build then loads in the
+next session. A first install still finishes before the server starts. Managed
 releases update through the installer as a unit. If you selected a stable
 release, the launcher verifies or repairs that exact release.
 

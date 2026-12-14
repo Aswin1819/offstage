@@ -64,6 +64,16 @@ function Stop-Mcp($proc) {
   $proc.StandardInput.Close()
   if (-not $proc.WaitForExit(10000)) { $proc.Kill(); $proc.WaitForExit() }
   $proc.Dispose()
+  Stop-Update
+}
+
+# The launcher updates an installed payload in a background installer.
+function Stop-Update([switch]$Kill) {
+  Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+    Where-Object CommandLine -like '*install.ps1*-BinaryOnly*' | ForEach-Object {
+      if ($Kill) { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+      else { Wait-Process -Id $_.ProcessId -Timeout 60 -ErrorAction SilentlyContinue }
+    }
 }
 
 try {
@@ -139,6 +149,25 @@ try {
       (Get-Content -LiteralPath (Join-Path $profile.FullName 'prefs')) -ne 'existing profile') {
     throw 'existing config or profile changed'
   }
+
+  # The launcher serves the installed payload while an update downloads.
+  # Claude Code stops a server that does not answer within 30 s.
+  $stall = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+  $stall.Start()
+  try {
+    Set-Content -LiteralPath "$root\plugin\.claude-plugin\plugin.json" '{"version":"9.1.0-beta.2"}'
+    $env:OFFSTAGE_VERSION = ''
+    $env:OFFSTAGE_RELEASE_BASE = "http://127.0.0.1:$($stall.LocalEndpoint.Port)"
+    $started = [Diagnostics.Stopwatch]::StartNew()
+    $proc = Start-Mcp 'cmd.exe' ('/d /c ""' + "$root\plugin\bin\offstage-mcp.cmd" + '""')
+    if ($started.Elapsed.TotalSeconds -gt 10) { throw 'launcher waited for the update before it served' }
+    Stop-Update -Kill
+    Stop-Mcp $proc
+  } finally {
+    Stop-Update -Kill
+    $stall.Stop()
+  }
+  if (((Hashes $bin) -join ',') -ne $initial) { throw 'stalled update changed the installed payload' }
 
   $proc = Start-Process powershell.exe -Wait -PassThru -NoNewWindow -ArgumentList @(
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $Installer + '"'), '-Uninstall')
