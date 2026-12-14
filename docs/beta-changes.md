@@ -6,6 +6,24 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.3 (2026-12-15)
+
+- Bare v0.1.39 rolls out with this build (Linux and Windows). Fix (OFS-105):
+  `browser_act` with `op=press` counts a focus move as an effect. Tab on a
+  button that moves the focus to the next field no longer reports "no
+  effect". A "covered" failure now ends with the layout of both elements.
+  Retest: keyboard navigation with Tab through a form.
+- Fix (OFS-103, Windows): the MCP server starts at once when a payload is
+  installed. A plugin update to a new build downloads in the background and
+  loads in the next session, so a slow link no longer makes the server miss
+  the 30 s connect timeout. A first install still installs before the server
+  starts. Linux is not changed. Retest: the first session after a plugin
+  update on Windows.
+- Changed (Linux and Windows): every report carries the Bare journal and the
+  block log, without the logs setting. The journal keeps the length of typed
+  text and eval code, never the text or code. The logs setting still controls
+  native logs, app output, Bare diagnostics and crash files.
+
 ## v0.11.5-beta.2 (2026-12-12)
 
 - Bare v0.1.38 rolls out with this build (Linux and Windows). Fix (OFS-102):
