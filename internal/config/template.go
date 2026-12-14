@@ -73,7 +73,7 @@ url = "https://beta.mrwick.dev" # the beta relay that report_issue and offstage 
 diagnostics = false   # true: offstage files reports by itself, keeps the beta rule in your agents' files and pings the relay once a day. false: turn off those automatic actions
 confirm = false       # with diagnostics = true: disable automatic reports. Manual reports always require approval
 images = false        # a report carries screenshots and page or element snapshots of an agent screen, never of your desktop
-logs = false          # include native logs, app output, Bare diagnostics and journals, and crash files
+logs = false          # include native logs, app output, Bare diagnostics and crash files
 agent_rule = true     # with diagnostics = true: keep the beta reporting rule in ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md; the rule is removed at the next session start without it
 
 [update]

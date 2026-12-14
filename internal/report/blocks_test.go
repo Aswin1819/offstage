@@ -50,3 +50,24 @@ func TestLogBlockRotatesAtTheLimit(t *testing.T) {
 		t.Errorf("new log: %d bytes", len(data))
 	}
 }
+
+// A Bare "covered" error ends with the layout of both elements. A report
+// needs all of it to rebuild the page.
+func TestLogBlockKeepsACoverLayout(t *testing.T) {
+	home(t)
+	msg := "input#pw is covered by span.hint at (632, 455); layout: " + strings.Repeat("div.row 0,0 800x40 block < ", 50) + "end"
+	if err := LogBlock(Block{Tool: "browser_act", Code: "covered", Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(BlocksPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b Block
+	if err := json.Unmarshal(data, &b); err != nil {
+		t.Fatal(err)
+	}
+	if b.Message != msg {
+		t.Errorf("message cut to %d of %d bytes", len(b.Message), len(msg))
+	}
+}

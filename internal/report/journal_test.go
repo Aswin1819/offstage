@@ -71,15 +71,6 @@ func TestBuildCarriesJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := readZip(t, b.Zip)
-	if _, ok := files["bare/journal.jsonl"]; ok {
-		t.Error("the default bundle carries a Bare journal")
-	}
-
-	b, err = Build(Request{Title: "bare problem", Logs: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	files = readZip(t, b.Zip)
 	if !strings.Contains(files["bare/journal.jsonl"], "x.test") || strings.Contains(files["bare/journal.jsonl"], "y.test") {
 		t.Errorf("journal: %q", files["bare/journal.jsonl"])
 	}

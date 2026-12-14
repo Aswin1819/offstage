@@ -66,7 +66,7 @@ type Request struct {
 	Area     string // crash, isolation-leak, install, desktop, bare, or empty
 	Type     string // bug (or empty), doubt, suggestion or feedback
 	Manual   bool   // filed by a human, not by an agent
-	Logs     bool   // include logs, app output, the Bare journal and crash files
+	Logs     bool   // include logs, app output and crash files
 	Extra    map[string][]byte
 }
 
@@ -115,13 +115,16 @@ func Build(r Request) (*Bundle, error) {
 	if st := sessionTrace(entries, id); len(st) > 0 {
 		files["session-trace.jsonl"] = joinLines(st)
 	}
+	// The block log and the Bare journal keep no typed text and no eval
+	// code, so every report carries them: without them a report is often
+	// too thin to reproduce.
+	if bl := sessionBlocks(BlocksPath(), id); len(bl) > 0 {
+		files["blocks.jsonl"] = bl
+	}
+	if j := sessionJournal(JournalPath(), id); len(j) > 0 {
+		files["bare/journal.jsonl"] = j
+	}
 	if r.Logs {
-		if bl := sessionBlocks(BlocksPath(), id); len(bl) > 0 {
-			files["blocks.jsonl"] = bl
-		}
-		if j := sessionJournal(JournalPath(), id); len(j) > 0 {
-			files["bare/journal.jsonl"] = j
-		}
 		for name, data := range Logs(screen.LogDir(), r.Screen) {
 			files["logs/"+name] = data
 		}

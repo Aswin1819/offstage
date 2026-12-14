@@ -25,7 +25,7 @@ type Block struct {
 }
 
 const (
-	blockMessageMax = 500
+	blockMessageMax = 2000
 	blocksMax       = 5 << 20 // the log moves to .1 beyond this size
 )
 

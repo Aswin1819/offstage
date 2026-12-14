@@ -143,11 +143,14 @@ A report is a zip bundle. It can hold:
 - `env.txt`: the offstage version, OS, kernel, Hyprland, cage, cage renderer,
   GPU, agent client name, Bare browser binary and your `config.toml`.
 - `session-trace.jsonl`: the tool calls of the whole agent session, up to 500.
-- With `report.logs = true`, `blocks.jsonl` contains up to 200 failed tool
-  calls from the session and their error text.
+- `blocks.jsonl`: up to 200 failed tool calls from the session and their
+  error text.
+- `bare/journal.jsonl`: the Bare browser calls of the session. It keeps the
+  operation, the locator, the origin and path of a URL, and the result. It
+  keeps the length of typed text and of eval code, never the text or the code.
 - With `report.logs = true`, `logs/` and `log.txt` contain native logs
-  and app output. Bare diagnostics, network and console logs, and the Bare
-  journal also require this setting.
+  and app output. Bare diagnostics, network and console logs also require
+  this setting.
 - With `report.images = true`, MCP reports can include an element tree and
   a screenshot of the agent screen.
 - With `report.logs = true`, a crash report can include `crashes/`.
@@ -191,7 +194,7 @@ agent_rule = true
 | `diagnostics` | `false` | Enables automatic reports, the agent rule, and the daily beta ping. |
 | `confirm` | `false` | Turn on to disable automatic reports while diagnostics are enabled. Manual reports always require approval. |
 | `images` | `false` | Includes screenshots and snapshots in MCP reports. |
-| `logs` | `false` | Includes native logs, app output, Bare diagnostics and journals, and crash files. |
+| `logs` | `false` | Includes native logs, app output, Bare diagnostics, and crash files. |
 | `agent_rule` | `true` | Keeps the reporting rule when diagnostics are enabled. |
 
 Build a report and see it without sending it:
