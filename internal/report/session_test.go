@@ -59,10 +59,7 @@ func TestBuildAddsSessionTraceAndBlocks(t *testing.T) {
 	writeSessionLogs(t, 3)
 	audit.SetSession("s1", "claude-code")
 	t.Cleanup(func() { audit.SetSession("", "") })
-	if _, ok := buildFiles(t, false)["blocks.jsonl"]; ok {
-		t.Error("the default bundle carries the block log")
-	}
-	got := buildFiles(t, true)
+	got := buildFiles(t, false)
 	st, bl := got["session-trace.jsonl"], got["blocks.jsonl"]
 	if st == "" || bl == "" {
 		t.Fatalf("missing files: %v", got)
