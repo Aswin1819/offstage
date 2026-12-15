@@ -97,3 +97,31 @@ func TestStepLineHidesExpectedValues(t *testing.T) {
 		t.Errorf("a locator name must stay: %q", got)
 	}
 }
+
+func TestManualBuildCarriesNewestSession(t *testing.T) {
+	home(t)
+	t.Cleanup(func() { audit.SetSession("", "") })
+	audit.SetSession("old", "c")
+	audit.Record("browser_open", struct{}{}, nil)
+	LogJournal(JournalEntry{Tool: "open", Session: "old", URL: "https://old.test/"})
+	audit.SetSession("s5", "c")
+	audit.Record("browser_act", struct{}{}, nil)
+	LogJournal(JournalEntry{Tool: "act", Session: "s5", Op: "fill", Failure: "covered"})
+	LogBlock(Block{Tool: "browser_act", Session: "s5", Code: "covered"})
+	// The CLI process that files a manual report has no agent session.
+	audit.SetSession("", "")
+	b, err := Build(Request{Title: "bare problem", Screen: "hc-none", Manual: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := readZip(t, b.Zip)
+	if j := files["bare/journal.jsonl"]; !strings.Contains(j, "covered") || strings.Contains(j, "old.test") {
+		t.Errorf("journal: %q", j)
+	}
+	if !strings.Contains(files["blocks.jsonl"], "covered") {
+		t.Errorf("blocks: %q", files["blocks.jsonl"])
+	}
+	if st := files["session-trace.jsonl"]; !strings.Contains(st, "browser_act") || strings.Contains(st, "browser_open") {
+		t.Errorf("session trace: %q", st)
+	}
+}
