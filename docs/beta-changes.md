@@ -6,6 +6,22 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.4 (2026-12-16)
+
+- Bare v0.1.40 rolls out with this build (Linux and Windows). Fix (OFS-107):
+  a textarea whose value is set by script now counts that value in its
+  scrollHeight. Auto-sizing multiline fields, such as the Material UI
+  multiline TextField, no longer get zero height and fail as hidden. Fix
+  (OFS-108): a box moved with `transform: translate(...)` paints and
+  hit-tests above its in-flow siblings. A field moved by a translate no
+  longer fails as covered by the element below it. Retest: fill a multiline
+  Material UI field, and a sign-in form that slides the password field in.
+- Changed (Linux and Windows): `offstage report` run by hand attaches the
+  newest agent session. The report then carries the Bare journal, the block
+  log and the session trace of that session. Check the file list in the
+  preview before you send. Retest: file a report with `offstage report`
+  after a Bare session.
+
 ## v0.11.5-beta.3 (2026-12-15)
 
 - Bare v0.1.39 rolls out with this build (Linux and Windows). Fix (OFS-105):
