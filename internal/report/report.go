@@ -104,6 +104,11 @@ func Build(r Request) (*Bundle, error) {
 	}
 	entries := readEntries(audit.Path())
 	id, _ := audit.Session()
+	// The offstage report command runs outside any agent session. Its
+	// report carries the newest session, the one the human reports on.
+	for i := len(entries) - 1; id == "" && r.Manual && i >= 0; i-- {
+		id = entries[i].Session
+	}
 	trace := traceOf(entries, r.Screen)
 	if r.Screen == "" && id != "" {
 		trace = traceOf(sessionTrace(entries, id), "")
