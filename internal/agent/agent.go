@@ -1,0 +1,310 @@
+// Package agent runs a Claude model on one screen through the offstage
+// tools. The model reads the screen as text and asks for a screenshot only
+// when the text is not enough.
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Tools is the subset of offstage tools that the model can call.
+var Tools = []string{"snapshot", "steps", "click", "screenshot"}
+
+// hidden are the tool arguments that the agent sets itself or never uses.
+var hidden = []string{"screen", "ack", "report_path", "before_checkpoint", "after_checkpoint"}
+
+// models maps a short name to a model id and its thinking settings.
+var models = map[string]struct {
+	id    string
+	extra map[string]any
+}{
+	"haiku":  {"claude-haiku-5-5", map[string]any{"thinking": map[string]any{"type": "disabled"}}},
+	"sonnet": {"claude-sonnet-5-5", map[string]any{"thinking": map[string]any{"type": "between_tools"}}},
+	"opus": {"claude-opus-5-5", map[string]any{"thinking": map[string]any{"type": "adaptive"},
+		"output_config": map[string]any{"effort": "low"}}},
+}
+
+const system = `You operate Linux apps on one screen through tools. The task message and each steps result hold a TEXT view of the screen: one element per line, with a ref (e* from the accessibility tree, o* from OCR text), a role, a name and the centre coordinates. Plan from the text.
+Prefer steps, and put as much of the task as you can in one steps call: each call is a slow round trip. Steps find elements by locator (name="Save", role=button name~"part"), so a step can target a view that you have not seen yet. A step waits up to 2 s for its element, so chain by name through views that the earlier steps open, for example open name="docs" then open name="2024". Refs (ref=o8) are only for the view you see now. Use open to open a file or folder.
+Call screenshot only when the text is not enough: icons without labels, colours, shapes or layout. Then use click at screen pixels: divide the image pixels of a scaled screenshot by its scale.
+Never click an element only to learn what it does.
+Never change anything that the task does not ask for. When an action is refused, do not retry it.
+When the task is done, reply with a short plain answer and no tool call.`
+
+// Options configure one run.
+type Options struct {
+	Screen   string            // agent screen name, or "desktop"
+	Model    string            // haiku, sonnet, opus or a model id
+	MaxTurns int               // model calls
+	BaseURL  string            // Messages API base URL
+	Key      string            // sent as x-api-key
+	Log      io.Writer         // progress lines
+	Ask      func(string) bool // asks the human to allow a blocked action; nil denies
+}
+
+// Stats sums a run.
+type Stats struct {
+	Turns, Screenshots, InputTokens, OutputTokens int
+	Elapsed                                       time.Duration
+}
+
+// Session is the part of an MCP client session that Run uses.
+type Session interface {
+	ListTools(context.Context, *mcp.ListToolsParams) (*mcp.ListToolsResult, error)
+	CallTool(context.Context, *mcp.CallToolParams) (*mcp.CallToolResult, error)
+}
+
+type block = map[string]any
+
+// Run gives the task to the model and runs its tool calls until it answers
+// without a tool call. It returns the answer.
+func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st Stats, _ error) {
+	start := time.Now()
+	defer func() { st.Elapsed = time.Since(start) }()
+	model, extra := o.Model, map[string]any(nil)
+	if m, ok := models[o.Model]; ok {
+		model, extra = m.id, m.extra
+	}
+	tools, err := toolDefs(ctx, cs)
+	if err != nil {
+		return "", st, err
+	}
+	view, err := look(ctx, cs, o.Screen)
+	if err != nil {
+		return "", st, err
+	}
+	msgs := []block{{"role": "user", "content": []block{{"type": "text", "text": "Task: " + task + "\n\nScreen now:\n" + view}}}}
+	for st.Turns < o.MaxTurns {
+		st.Turns++
+		resp, err := post(ctx, o, model, extra, tools, msgs)
+		if err != nil {
+			return "", st, err
+		}
+		st.InputTokens += resp.Usage.InputTokens + resp.Usage.CacheRead + resp.Usage.CacheCreation
+		st.OutputTokens += resp.Usage.OutputTokens
+		msgs = append(msgs, block{"role": "assistant", "content": resp.Content})
+		var answer []string
+		var results []block
+		for _, b := range resp.Content {
+			switch b["type"] {
+			case "text":
+				answer = append(answer, fmt.Sprint(b["text"]))
+			case "tool_use":
+				args, _ := b["input"].(map[string]any)
+				if b["name"] == "screenshot" {
+					st.Screenshots++
+				}
+				content, isErr := call(ctx, cs, o, fmt.Sprint(b["name"]), args)
+				results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": content, "is_error": isErr})
+			}
+		}
+		if len(results) == 0 {
+			return strings.TrimSpace(strings.Join(answer, "\n")), st, nil
+		}
+		msgs = append(msgs, block{"role": "user", "content": results})
+	}
+	return "", st, fmt.Errorf("no answer after %d model calls", o.MaxTurns)
+}
+
+// look returns the mixed text view of the screen.
+func look(ctx context.Context, cs Session, screen string) (string, error) {
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "snapshot", Arguments: map[string]any{"screen": screen, "source": "mixed"}})
+	if err != nil {
+		return "", err
+	}
+	text := resultText(res)
+	if res.IsError {
+		return "", fmt.Errorf("snapshot: %s", text)
+	}
+	return text, nil
+}
+
+// call runs one tool call of the model. A guard block asks the human; a
+// steps call returns the new text view too.
+func call(ctx context.Context, cs Session, o Options, name string, args map[string]any) ([]block, bool) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	args["screen"] = o.Screen
+	if (name == "steps" || name == "snapshot") && args["source"] == nil {
+		args["source"] = "mixed"
+	}
+	logCall(o.Log, name, args)
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err == nil && res.IsError && strings.Contains(resultText(res), "ack_required") {
+		q := fmt.Sprintf("%s %v\n%s", name, args, resultText(res))
+		if o.Ask == nil || !o.Ask(q) {
+			fmt.Fprintln(o.Log, "  denied")
+			return []block{{"type": "text", "text": "The human denied this action. Do not retry it."}}, true
+		}
+		args["ack"] = "allowed by the human at the terminal"
+		res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	}
+	if err != nil {
+		return []block{{"type": "text", "text": err.Error()}}, true
+	}
+	var out []block
+	for _, c := range res.Content {
+		switch c := c.(type) {
+		case *mcp.TextContent:
+			out = append(out, block{"type": "text", "text": c.Text})
+		case *mcp.ImageContent:
+			out = append(out, block{"type": "image", "source": block{"type": "base64", "media_type": c.MIMEType, "data": base64.StdEncoding.EncodeToString(c.Data)}})
+		}
+	}
+	if res.IsError {
+		fmt.Fprintln(o.Log, "  "+firstLine(resultText(res)))
+	}
+	if name == "steps" {
+		if view, err := look(ctx, cs, o.Screen); err == nil {
+			out = append(out, block{"type": "text", "text": "Screen now:\n" + view})
+		}
+	}
+	if len(out) == 0 {
+		out = []block{{"type": "text", "text": "(no output)"}}
+	}
+	return out, res.IsError
+}
+
+// toolDefs returns the Messages API definitions of Tools, without the
+// hidden arguments.
+func toolDefs(ctx context.Context, cs Session) ([]block, error) {
+	res, err := cs.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		return nil, err
+	}
+	var out []block
+	for _, want := range Tools {
+		for _, t := range res.Tools {
+			if t.Name != want {
+				continue
+			}
+			raw, err := json.Marshal(t.InputSchema)
+			if err != nil {
+				return nil, err
+			}
+			var schema block
+			if err := json.Unmarshal(raw, &schema); err != nil {
+				return nil, err
+			}
+			props, _ := schema["properties"].(map[string]any)
+			for _, h := range hidden {
+				delete(props, h)
+			}
+			if req, ok := schema["required"].([]any); ok {
+				kept := req[:0]
+				for _, r := range req {
+					if r != "screen" {
+						kept = append(kept, r)
+					}
+				}
+				schema["required"] = kept
+			}
+			out = append(out, block{"name": t.Name, "description": t.Description, "input_schema": schema})
+		}
+	}
+	if len(out) != len(Tools) {
+		return nil, fmt.Errorf("the offstage server lacks some of the tools %v", Tools)
+	}
+	out[len(out)-1]["cache_control"] = block{"type": "ephemeral"}
+	return out, nil
+}
+
+type response struct {
+	Content []block `json:"content"`
+	Usage   struct {
+		InputTokens   int `json:"input_tokens"`
+		OutputTokens  int `json:"output_tokens"`
+		CacheRead     int `json:"cache_read_input_tokens"`
+		CacheCreation int `json:"cache_creation_input_tokens"`
+	} `json:"usage"`
+}
+
+// post sends one Messages API request. The newest user message carries the
+// cache breakpoint, so each call reads the earlier turns from the cache.
+func post(ctx context.Context, o Options, model string, extra map[string]any, tools, msgs []block) (*response, error) {
+	for i, m := range msgs {
+		if m["role"] != "user" {
+			continue
+		}
+		content := m["content"].([]block)
+		last := content[len(content)-1]
+		if i == len(msgs)-1 {
+			last["cache_control"] = block{"type": "ephemeral"}
+		} else {
+			delete(last, "cache_control")
+		}
+	}
+	body := block{
+		"model": model, "max_tokens": 4096, "tools": tools, "messages": msgs,
+		"system": []block{{"type": "text", "text": system, "cache_control": block{"type": "ephemeral"}}},
+	}
+	for k, v := range extra {
+		body[k] = v
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(o.BaseURL, "/")+"/v1/messages", bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("content-type", "application/json")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("x-api-key", o.Key)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("messages API: %s: %s", res.Status, firstLine(string(data)))
+	}
+	var r response
+	if err := json.Unmarshal(data, &r); err != nil {
+		return nil, fmt.Errorf("messages API: %v", err)
+	}
+	return &r, nil
+}
+
+func resultText(res *mcp.CallToolResult) string {
+	var parts []string
+	for _, c := range res.Content {
+		if t, ok := c.(*mcp.TextContent); ok {
+			parts = append(parts, t.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func logCall(w io.Writer, name string, args map[string]any) {
+	var parts []string
+	for _, k := range slices.Sorted(maps.Keys(args)) {
+		if k != "screen" {
+			parts = append(parts, fmt.Sprintf("%s=%v", k, args[k]))
+		}
+	}
+	fmt.Fprintf(w, "> %s %s\n", name, strings.ReplaceAll(strings.Join(parts, " "), "\n", " | "))
+}
+
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(s, "\n")
+	return s
+}

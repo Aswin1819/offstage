@@ -24,7 +24,7 @@ type stepsIn struct {
 	Window           string `json:"window,omitempty" jsonschema:"screen desktop: window of the snapshot"`
 	Steps            string `json:"steps" jsonschema:"one step per line; # starts a comment"`
 	Source           string `json:"source,omitempty" jsonschema:"source to read: default the source of the last snapshot; mixed adds OCR text the tree lacks (icon views, terminals)"`
-	TimeoutMs        int    `json:"timeout_ms,omitempty" jsonschema:"ms an expect line waits, default 2000"`
+	TimeoutMs        int    `json:"timeout_ms,omitempty" jsonschema:"ms an expect line or a missing LOC waits, default 2000"`
 	ReportPath       string `json:"report_path,omitempty" jsonschema:"write a private offline review to this new .html file"`
 	BeforeCheckpoint string `json:"before_checkpoint,omitempty" jsonschema:"select an owned checkpoint RUN/NAME for the report"`
 	AfterCheckpoint  string `json:"after_checkpoint,omitempty" jsonschema:"select an owned checkpoint RUN/NAME for the report"`
@@ -39,7 +39,7 @@ const (
 var stepsPoll = 100 * time.Millisecond
 
 func (s *Server) registerSteps(srv *mcp.Server) {
-	tool(s, srv, "steps", `Run native-app steps in one call, by locator instead of ref. One per line: click|double_click|open|hover LOC (open = click then Return), type LOC "text", scroll LOC up|down, key ctrl+s, expect LOC CHECK (retries until timeout_ms). LOC is role=button name="Save" (name~"part" for a substring). Stops at the first failure: a missing or ambiguous LOC fails. The reply starts with "ok (" or "FAILED line N". Set report_path to export a local HTML review.`, s.steps)
+	tool(s, srv, "steps", `Run native-app steps in one call, by locator instead of ref. One per line: click|double_click|open|hover LOC (open = click then Return), type LOC "text", scroll LOC up|down, key ctrl+s, expect LOC CHECK (retries until timeout_ms). LOC is role=button name="Save" (name~"part" for a substring). A LOC that matches nothing is read again until timeout_ms, so a step can target the view that the step before it opens. Stops at the first failure: a missing or ambiguous LOC fails. The reply starts with "ok (" or "FAILED line N". Set report_path to export a local HTML review.`, s.steps)
 }
 
 // step is one parsed line.
@@ -151,7 +151,7 @@ func (e stepEnv) run(ctx context.Context, steps []step, expectWait time.Duration
 			why = e.expect(ctx, st, expectWait)
 			reason = "Expectation not met"
 		} else {
-			why, reason = e.action(ctx, st)
+			why, reason = e.action(ctx, st, expectWait)
 		}
 		if why != "" {
 			if e.review != nil {
@@ -168,9 +168,19 @@ func (e stepEnv) run(ctx context.Context, steps []step, expectWait time.Duration
 }
 
 // action resolves the one node of the step and acts on it as act does. A
-// key step has no locator: act still needs a ref, so any node serves.
-func (e stepEnv) action(ctx context.Context, st step) (string, string) {
+// key step has no locator: act still needs a ref, so any node serves. A
+// locator that matches nothing is read again until wait ends, so a step can
+// target a view that the step before it opens.
+func (e stepEnv) action(ctx context.Context, st step, wait time.Duration) (string, string) {
+	deadline := time.Now().Add(wait)
 	got, near, err := perceive.Locate(ctx, e.src, e.t, st.loc)
+	for err == nil && len(got) == 0 && st.verb != "key" && time.Now().Before(deadline) && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(stepsPoll):
+		}
+		got, near, err = perceive.Locate(ctx, e.src, e.t, st.loc)
+	}
 	switch {
 	case err != nil:
 		return err.Error(), "Could not read the target"

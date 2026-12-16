@@ -428,3 +428,7 @@ MIT
 This fork adds recording (`record`), the bundled Bare browser (`browser_*`), the clipboard of a screen (`clip`), control of the human's own desktop (`screen: "desktop"` on the perception and pointer tools, `desktop_*`, and the `notify_*` tools with the `offstage-notifyd` user unit), `show`, a waybar module, and openSUSE support in the installer. See `contrib/README.md` `docs/superpowers/specs/2026-09-29-hyprcage-fork-design.md` and `docs/superpowers/specs/2026-09-30-hyprcage-desktop-design.md`.
 
 The fork is also verified on openSUSE Tumbleweed with Hyprland 0.56.2 (Lua configuration, one monitor at scale 1, `input:follow_mouse = 2`). On openSUSE, the fork's installer also installs `at-spi2-core`, because GTK does not pull it in there. The `tesseract-ocr` package 5.5.3-2.1 crashes when it exits. offstage keeps the output that tesseract writes before the crash. The verification record is at the end of `docs/superpowers/specs/2026-09-30-hyprcage-desktop-rulings.md`.
+
+### Built-in agent
+
+`offstage agent -screen NAME "task"` gives a task to a Claude model. The model works on one screen through the `snapshot`, `steps`, `click` and `screenshot` tools. It reads the screen as text (the `mixed` source) and takes a screenshot only when the text is not enough. Set `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` for a proxy. The flags are `-model` (`opus` by default, `sonnet`, `haiku` or a model id), `-max-turns` (20) and `-timeout` (3m). When the guard blocks an action, the agent asks at the terminal. With no terminal, it denies the action.
