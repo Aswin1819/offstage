@@ -30,6 +30,7 @@ var shellTool = block{
 const shellPrompt = `
 
 You have the whole computer, not only the screen: the shell tool runs commands. Prefer a command when one does the job, and use the screen when the human wants to see it happen or no command can do it. Never put a password or a secret in your answer.
+The human keeps their own CLIs in ~/.local/bin. When a task sounds like one of them, list that folder and read the tool's --help before you work by hand.
 For an app with a window, use the window tool, not the shell: a command started from the shell stops when it ends.
 When the human asks for a job that they will want again, write a small script to ~/.local/bin/NAME (chmod +x), and add a line "NAME: what it does" to ~/.config/offstage/tools.md. Then the script is one of their tools.`
 
@@ -104,8 +105,8 @@ func shell(ctx context.Context, o Options, args map[string]any) ([]block, bool) 
 
 // runShell runs cmd in bash with ~/.local/bin on PATH, and returns at most
 // the last 8000 bytes of its output.
-func runShell(ctx context.Context, cmd string, limit time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, limit)
+func runShell(parent context.Context, cmd string, limit time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	c := exec.CommandContext(ctx, "bash", "-c", cmd)
 	c.Env = os.Environ()
@@ -121,6 +122,9 @@ func runShell(ctx context.Context, cmd string, limit time.Duration) (string, err
 	out := buf.String()
 	if len(out) > 8000 {
 		out = "[cut]\n" + out[len(out)-8000:]
+	}
+	if parent.Err() != nil {
+		return out, fmt.Errorf("the task ended: %w", parent.Err())
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return out, fmt.Errorf("stopped after %s", limit)
