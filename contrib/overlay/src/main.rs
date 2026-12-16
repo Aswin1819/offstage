@@ -66,6 +66,7 @@ enum Event {
     Message(Value, usize),
     Gone(usize),
     Key(bool),
+    Human, // real input from the human, other than the Copilot key
     Level(f32),
 }
 
@@ -280,10 +281,7 @@ fn build(app: &gtk4::Application) {
         press.connect_pressed(move |_, _, x, y| {
             let mut s = state.borrow_mut();
             if inside(s.pill(), x, y) {
-                for i in 0..s.clients.len() {
-                    s.send(i, r#"{"stop":true}"#);
-                }
-                s.bubble = "Stopped.".into();
+                stop(&mut s, "Stopped.");
             }
             if let Some((_, client)) = s.ask.clone() {
                 let (cx, cy, _, ch) = s.card();
@@ -378,6 +376,13 @@ fn build(app: &gtk4::Application) {
                     apply(&mut s, fx, &entry, &win, ptt.as_mut(), &key_tx);
                     region = true;
                 }
+                Event::Human => {
+                    // the human always wins: their own input ends the task, except
+                    // while they talk or type to the agent or answer its question
+                    if s.busy && !s.voice.active() && s.ask.is_none() {
+                        stop(&mut s, "You took over, so I stopped. Tell me what to do next.");
+                    }
+                }
                 Event::Level(rms) => s.voice.level(rms, Instant::now()),
                 Event::Message(m, id) => {
                     if m["listen"].as_bool() == Some(true) && s.listeners.insert(id) && ptt.is_none() {
@@ -386,8 +391,11 @@ fn build(app: &gtk4::Application) {
                             Err(e) => s.bubble = format!("No push-to-talk key: /dev/uinput: {e}"),
                         }
                         let tx = key_tx.clone();
-                        if voice::watch(move |down| {
-                            let _ = tx.send(Event::Key(down));
+                        if voice::watch(move |i| {
+                            let _ = tx.send(match i {
+                                voice::Input::Copilot(down) => Event::Key(down),
+                                voice::Input::Other => Event::Human,
+                            });
                         }) == 0
                         {
                             s.bubble = "No keyboard has the Copilot key.".into();
@@ -402,6 +410,7 @@ fn build(app: &gtk4::Application) {
                     }
                     if let Some(b) = m["busy"].as_bool() {
                         s.busy = b;
+                        s.voice.busy = b;
                         s.shown_until = (!b).then(|| Instant::now() + Duration::from_secs(10));
                     }
                     let o = s.origin.unwrap_or_default();
@@ -572,8 +581,17 @@ fn apply(s: &mut State, fx: Vec<Effect>, entry: &gtk4::Entry, win: &gtk4::Applic
                 say(s, t);
                 s.shown_until = Some(Instant::now() + Duration::from_secs(4));
             }
+            Effect::Stop => stop(s, "Stopped."),
         }
     }
+}
+
+/// stop tells every client to stop its task.
+fn stop(s: &mut State, why: &str) {
+    for i in 0..s.clients.len() {
+        s.send(i, r#"{"stop":true}"#);
+    }
+    say(s, why);
 }
 
 fn say(s: &mut State, text: &str) {

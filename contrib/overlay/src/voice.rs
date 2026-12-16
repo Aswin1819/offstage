@@ -7,7 +7,10 @@
 //! Hold the key to talk; let go to send. Double-tap for auto mode: the
 //! overlay keeps listening, and each pause ends a sentence that goes to the
 //! agent as a task. Tap again to leave auto mode. A lone short tap sends
-//! nothing.
+//! nothing; during a task it stops the task.
+//!
+//! The human always wins: during a task, any other key, button, touch or
+//! pointer move on a real device stops the task.
 //!
 //! Wispr types a sentence into the focused text field. The overlay's text
 //! box takes the keyboard only while Wispr types, and never while the agent
@@ -103,6 +106,7 @@ pub enum Effect {
     Send(String),
     Grant(usize), // the client may act now
     Say(&'static str),
+    Stop, // a lone tap during a task stops it
 }
 
 /// Voice is the state of talking to the agent.
@@ -117,12 +121,13 @@ pub struct Voice {
     last_voice: Option<Instant>,
     floor: Option<f32>,
     pub levels: VecDeque<f32>, // recent microphone levels, 0..1, newest last
+    pub busy: bool,            // a task runs: a lone tap stops it
 }
 
 impl Default for Voice {
     fn default() -> Self {
         Voice { gesture: Gesture::Idle, auto: false, phase: Phase::Off, acting: None, pending: VecDeque::new(),
-            heard: false, last_voice: None, floor: None, levels: VecDeque::new() }
+            heard: false, last_voice: None, floor: None, levels: VecDeque::new(), busy: false }
     }
 }
 
@@ -197,7 +202,11 @@ impl Voice {
     pub fn tick(&mut self, now: Instant, text: &str, changed: Option<Instant>, enter: bool, esc: bool) -> Vec<Effect> {
         let (g, a) = self.gesture.tick(now);
         self.gesture = g;
+        let stop = a == Action::Cancel && self.busy;
         let mut fx = self.act(a);
+        if stop {
+            fx.push(Effect::Stop);
+        }
         if self.auto && self.phase == Phase::Listening && self.heard && self.last_voice.is_some_and(|t| now.duration_since(t) >= PAUSE) {
             fx.extend(self.end(false));
         }
@@ -277,25 +286,67 @@ impl Voice {
     }
 }
 
-/// watch reads KEY from every keyboard that has it, and calls on with true
-/// on a press and false on a release. It returns how many keyboards it
-/// watches.
-pub fn watch(on: impl Fn(bool) + Send + Clone + 'static) -> usize {
+/// Input is what the human does on a real keyboard or pointer.
+#[derive(Debug, PartialEq)]
+pub enum Input {
+    /// The Copilot key goes down (true) or up.
+    Copilot(bool),
+    /// Any other key, a button, a touch or a mouse move: the human takes
+    /// over.
+    Other,
+}
+
+/// MODIFIERS alone are no input: the Copilot key sends Meta and Shift.
+const MODIFIERS: [KeyCode; 8] = [
+    KeyCode::KEY_LEFTMETA, KeyCode::KEY_RIGHTMETA, KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_RIGHTSHIFT,
+    KeyCode::KEY_LEFTCTRL, KeyCode::KEY_RIGHTCTRL, KeyCode::KEY_LEFTALT, KeyCode::KEY_RIGHTALT,
+];
+
+/// MOVE is how far a pointer moves, in device units, before it counts.
+const MOVE: i32 = 30;
+
+/// real reports whether a device is hardware: virtual keyboards (Wispr's,
+/// ours, offstage-hotkey) have no physical path or a uinput one.
+fn real(name: &str, phys: &str) -> bool {
+    let n = name.to_lowercase();
+    !phys.is_empty() && !phys.contains("uinput") && !n.contains("wispr") && !n.contains("ptt") && !n.contains("offstage")
+}
+
+/// input turns one event into Input. moved sums pointer motion until it
+/// counts.
+fn input(ev: &InputEvent, moved: &mut i32) -> Option<Input> {
+    match ev.event_type() {
+        // value 2 is autorepeat
+        EventType::KEY if ev.code() == KEY.code() && ev.value() != 2 => Some(Input::Copilot(ev.value() == 1)),
+        EventType::KEY if ev.value() == 1 && !MODIFIERS.iter().any(|m| m.code() == ev.code()) => Some(Input::Other),
+        EventType::RELATIVE => {
+            *moved += ev.value().abs();
+            (*moved > MOVE).then(|| {
+                *moved = 0;
+                Input::Other
+            })
+        }
+        _ => None,
+    }
+}
+
+/// watch reads the human's real keyboards and pointers without a grab, and
+/// calls on with each Input. It returns how many keyboards have KEY.
+pub fn watch(on: impl Fn(Input) + Send + Clone + 'static) -> usize {
     let mut n = 0;
     for (_, mut dev) in evdev::enumerate() {
-        let name = dev.name().unwrap_or_default().to_string();
-        // virtual keyboards advertise every key
-        if name.contains("PTT") || name.contains("Wispr") || !dev.supported_keys().is_some_and(|k| k.contains(KEY)) {
+        let (name, phys) = (dev.name().unwrap_or_default().to_string(), dev.physical_path().unwrap_or_default().to_string());
+        if !real(&name, &phys) || (dev.supported_keys().is_none() && dev.supported_relative_axes().is_none()) {
             continue;
         }
-        n += 1;
+        n += dev.supported_keys().is_some_and(|k| k.contains(KEY)) as usize;
         let on = on.clone();
         std::thread::spawn(move || {
+            let mut moved = 0;
             while let Ok(events) = dev.fetch_events() {
                 for ev in events {
-                    // value 2 is autorepeat
-                    if ev.event_type() == EventType::KEY && ev.code() == KEY.code() && ev.value() != 2 {
-                        on(ev.value() == 1);
+                    if let Some(i) = input(&ev, &mut moved) {
+                        on(i);
                     }
                 }
             }
@@ -374,6 +425,37 @@ mod tests {
         let fx = v.tick(ms(t0, 3000), "open files", Some(ms(t0, 2000)), false, false);
         assert!(fx.contains(&Effect::Send("open files".into())) && fx.contains(&Effect::Show(false)), "{fx:?}");
         assert_eq!(v.phase, Phase::Off);
+    }
+
+    #[test]
+    fn voice_tap_during_task_stops_it() {
+        let t0 = Instant::now();
+        let mut v = Voice { busy: true, ..Voice::default() };
+        v.key(true, t0);
+        v.key(false, ms(t0, 80));
+        assert!(v.tick(ms(t0, 500), "", None, false, false).contains(&Effect::Stop));
+        let mut idle = Voice::default();
+        idle.key(true, t0);
+        idle.key(false, ms(t0, 80));
+        assert!(!idle.tick(ms(t0, 500), "", None, false, false).contains(&Effect::Stop));
+    }
+
+    #[test]
+    fn voice_real_input_only_from_hardware() {
+        assert!(real("AT Translated Set 2 keyboard", "isa0060/serio0/input0"));
+        assert!(real("TPPS/2 Synaptics TrackPoint", "isa0060/serio1/input0"));
+        for (name, phys) in [("Wispr PTT Keyboard", "py-evdev-uinput"), ("Wispr Flow Linux Helper", ""), ("Offstage PTT Keyboard", ""), ("offstage-hotkey", "")] {
+            assert!(!real(name, phys), "{name}");
+        }
+        let key = |code: KeyCode, v| InputEvent::new(EventType::KEY.0, code.code(), v);
+        let mut moved = 0;
+        assert_eq!(input(&key(KEY, 1), &mut moved), Some(Input::Copilot(true)));
+        assert_eq!(input(&key(KeyCode::KEY_LEFTMETA, 1), &mut moved), None);
+        assert_eq!(input(&key(KeyCode::KEY_ESC, 1), &mut moved), Some(Input::Other));
+        assert_eq!(input(&key(KeyCode::KEY_A, 2), &mut moved), None);
+        let rel = |v| InputEvent::new(EventType::RELATIVE.0, 0, v);
+        assert_eq!(input(&rel(20), &mut moved), None); // a small nudge is no take-over
+        assert_eq!(input(&rel(-15), &mut moved), Some(Input::Other));
     }
 
     #[test]
