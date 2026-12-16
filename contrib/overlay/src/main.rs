@@ -97,6 +97,7 @@ struct State {
     hidden_at: Option<Instant>,
     last_frame: Option<Instant>,
     blank: bool, // the last frame drew nothing
+    frames: u64,
     bubble: String,
     ask: Option<(String, usize)>,
     clients: Vec<Option<UnixStream>>,
@@ -155,6 +156,14 @@ impl State {
         } else {
             self.hidden_at.map_or(0.0, |t| (1.0 - now.duration_since(t).as_secs_f64() / FADE).max(0.0))
         }
+    }
+    /// resting is true while a listener waits for the human: the orb then
+    /// hovers in the corner.
+    fn resting(&self) -> bool {
+        !self.listeners.is_empty() && !self.shown && self.size.0 > 0.0
+    }
+    fn rest(&self) -> (f64, f64) {
+        (self.size.0 - 64.0, self.size.1 - 64.0)
     }
     /// animating is true while anything on the overlay moves or shows.
     fn animating(&self, now: Instant) -> bool {
@@ -255,7 +264,10 @@ fn build(app: &gtk4::Application) {
             let mut s = state.borrow_mut();
             let now = Instant::now();
             frame(&mut s, now);
-            if s.animating(now) || !s.blank {
+            s.frames += 1;
+            // only the orb hovers: 20 frames a second are enough
+            let idle = s.resting() && !s.animating(now) && s.frames % 3 != 0;
+            if !idle && (s.animating(now) || s.resting() || !s.blank) {
                 s.blank = !s.animating(now);
                 area.queue_draw();
             }
@@ -432,6 +444,10 @@ fn build(app: &gtk4::Application) {
                 s.shown_at = Some(Instant::now());
             } else {
                 s.hidden_at = Some(Instant::now());
+                if s.resting() {
+                    // float back to the corner and wait there
+                    (s.from, s.to, s.moved) = (s.pos, s.rest(), Some(Instant::now()));
+                }
             }
             region = true;
         }
@@ -465,6 +481,9 @@ fn frame(s: &mut State, now: Instant) {
         let c = ((a.0 + b.0) / 2.0 - (b.1 - a.1) * 0.2, (a.1 + b.1) / 2.0 + (b.0 - a.0) * 0.2);
         let q = |p0: f64, p1: f64, p2: f64| (1.0 - k) * (1.0 - k) * p0 + 2.0 * (1.0 - k) * k * p1 + k * k * p2;
         s.pos = (q(a.0, c.0, b.0), q(a.1, c.1, b.1));
+    }
+    if s.resting() && s.moved.is_none() {
+        s.pos = s.rest(); // no task yet: start in the corner
     }
     let (x, y) = s.pos;
     let calm = gtk4::Settings::default().is_some_and(|g| !g.is_gtk_enable_animations());
@@ -713,7 +732,7 @@ fn draw(cr: &Context, s: &State) {
         }
     }
     draw_levels(cr, s, t);
-    if vis > 0.0 {
+    if vis > 0.0 || s.resting() {
         draw_agent(cr, s, now, t, vis);
     }
     draw_card(cr, s);
@@ -726,22 +745,25 @@ fn draw_agent(cr: &Context, s: &State, now: Instant, t: f64, vis: f64) {
     // the orb floats a little while it rests, and pops when it lands
     let bob = if moving { 0.0 } else { 2.0 * (t * 1.6).sin() };
     let land = if (0.0..0.35).contains(&since_stop) { (since_stop / 0.35 * PI).sin() * 0.3 } else { 0.0 };
-    let scale = if s.shown { back(s.shown_at.map_or(1.0, |a| now.duration_since(a).as_secs_f64() / POP)) } else { vis } + land;
-    let (x, y) = (s.pos.0, s.pos.1 + bob);
+    let scale = if s.shown { back(s.shown_at.map_or(1.0, |a| now.duration_since(a).as_secs_f64() / POP)) } else { vis.max(if s.resting() { 0.8 } else { 0.0 }) } + land;
+    let orb = if s.resting() { vis.max(0.75) } else { vis };
+    // at rest it drifts on a slow loop
+    let sway = if s.resting() && !moving { 3.0 * (t * 0.9).sin() } else { 0.0 };
+    let (x, y) = (s.pos.0 + sway, s.pos.1 + bob);
     let hue = 0.5 + 0.5 * (t * 0.7).sin();
     let breath = (t * 2.0 * PI / 1.8).sin();
-    glow(cr, x, y, (30.0 + 5.0 * breath) * scale, mix(hue), 0.45 * vis);
+    glow(cr, x, y, (30.0 + 5.0 * breath) * scale, mix(hue), 0.45 * orb);
     // the core: a bright sphere with a highlight
     let r = 7.5 * scale;
     let g = cairo::RadialGradient::new(x - r * 0.35, y - r * 0.35, 0.5, x, y, r);
     let (c1, c2) = (mix(hue * 0.5), mix(1.0 - hue * 0.5));
-    g.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, vis);
-    g.add_color_stop_rgba(0.35, c1.0, c1.1, c1.2, vis);
-    g.add_color_stop_rgba(1.0, c2.0, c2.1, c2.2, vis);
+    g.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, orb);
+    g.add_color_stop_rgba(0.35, c1.0, c1.1, c1.2, orb);
+    g.add_color_stop_rgba(1.0, c2.0, c2.1, c2.2, orb);
     let _ = cr.set_source(&g);
     cr.arc(x, y, r.max(0.1), 0.0, 2.0 * PI);
     let _ = cr.fill_preserve();
-    rgba(cr, WHITE, 0.85 * vis);
+    rgba(cr, WHITE, 0.85 * orb);
     cr.set_line_width(1.5);
     let _ = cr.stroke();
     // orbiting motes: quick while the agent works, slow while it waits
@@ -752,7 +774,7 @@ fn draw_agent(cr: &Context, s: &State, now: Instant, t: f64, vis: f64) {
             let a = base - tail as f64 * 0.09;
             let (ox, oy) = (x + 17.0 * scale * a.cos(), y + 17.0 * scale * a.sin() * 0.85);
             let f = 1.0 - tail as f64 / 6.0;
-            rgba(cr, mix(i as f64 / 2.0), alpha * f * vis);
+            rgba(cr, mix(i as f64 / 2.0), alpha * f * orb);
             cr.arc(ox, oy, 2.2 * f + 0.4, 0.0, 2.0 * PI);
             let _ = cr.fill();
         }
