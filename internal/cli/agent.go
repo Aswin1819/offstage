@@ -108,6 +108,7 @@ func runAgent(e *Env) int {
 	answer, st, err := agent.Run(ctx, cs, task, o)
 	fmt.Fprintf(e.Stderr, "turns=%d screenshots=%d input_tokens=%d output_tokens=%d elapsed=%.1fs\n",
 		st.Turns, st.Screenshots, st.InputTokens, st.OutputTokens, st.Elapsed.Seconds())
+	logUsage(e, st)
 	if err != nil {
 		return e.fail(err)
 	}
@@ -224,6 +225,7 @@ func serveTask(e *Env, cs agent.Session, ov *agent.Overlay, task string, o agent
 	answer, st, err := agent.Run(ctx, cs, task, o)
 	fmt.Fprintf(e.Stderr, "turns=%d screenshots=%d input_tokens=%d output_tokens=%d elapsed=%.1fs\n",
 		st.Turns, st.Screenshots, st.InputTokens, st.OutputTokens, st.Elapsed.Seconds())
+	logUsage(e, st)
 	switch {
 	case ctx.Err() == context.Canceled:
 		ov.Say("Stopped.")
@@ -450,4 +452,14 @@ func focusedWindow(class string) (hypr.Client, error) {
 		return hypr.Client{}, fmt.Errorf("no window of class %q (offstage desktop windows)", class)
 	}
 	return wins[best], nil
+}
+
+// logUsage adds the run to the day's usage file and logs the day's total.
+func logUsage(e *Env, st agent.Stats) {
+	u, err := agent.AddUsage(agent.DefaultUsagePath(), st, time.Now())
+	if err != nil {
+		fmt.Fprintln(e.Stderr, "usage:", err)
+		return
+	}
+	fmt.Fprintf(e.Stderr, "today: tasks=%d input_tokens=%d output_tokens=%d\n", u.Tasks, u.Input, u.Output)
 }
