@@ -62,6 +62,19 @@ type Options struct {
 	// shortcuts run. It returns the focused window and a summary of the
 	// windows after the keys. nil leaves the model without the hotkey tool.
 	Hotkey func(keys []string) (focus, summary string, err error)
+	// More returns what the human said since the last call: they talk while
+	// the agent works. nil means nobody talks.
+	More func() []string
+}
+
+const morePrompt = `
+
+The human talks while you work: each finished sentence reaches you as soon as they say it. Start on what is already clear. A later sentence ("the human, still talking, said") adds to or corrects the task; follow the latest wish. Do not ask about a sentence that is cut short: the rest is coming.`
+
+// heard adds what the human said meanwhile to the last user message.
+func heard(msgs []block, said []string) {
+	last := msgs[len(msgs)-1]
+	last["content"] = append(last["content"].([]block), block{"type": "text", "text": "The human, still talking, said: " + strings.Join(said, " ")})
 }
 
 // hotkeyTool is the tool definition that the model gets with Options.Hotkey.
@@ -136,7 +149,15 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 			}
 		}()
 	}
+	if o.More != nil {
+		sys += morePrompt
+	}
 	for st.Turns < o.MaxTurns {
+		if o.More != nil {
+			if said := o.More(); len(said) > 0 {
+				heard(msgs, said)
+			}
+		}
 		st.Turns++
 		all := msgs
 		if mem != nil {
@@ -184,6 +205,13 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 			}
 		}
 		if len(results) == 0 {
+			if o.More != nil {
+				if said := o.More(); len(said) > 0 { // the human went on talking
+					msgs = append(msgs, block{"role": "user", "content": []block{}})
+					heard(msgs, said)
+					continue
+				}
+			}
 			return strings.TrimSpace(strings.Join(answer, "\n")), st, nil // the bubble keeps the answer
 		}
 		msgs = append(msgs, block{"role": "user", "content": results})
@@ -226,7 +254,7 @@ func hotkey(ctx context.Context, cs Session, o *Options, args map[string]any) ([
 	if err != nil {
 		return fail(err)
 	}
-	if focus != "" && o.Window != "" {
+	if focus != "" {
 		o.Window = focus
 	}
 	view, err := look(ctx, cs, *o)

@@ -134,3 +134,33 @@ func TestRunShowsDesktopNotesAndWindows(t *testing.T) {
 		t.Fatalf("system %s\nmessages %s", sys, msgs)
 	}
 }
+
+// TestRunTakesMoreSpeech: sentences the human says during a task join it,
+// before the next model call and after an answer.
+func TestRunTakesMoreSpeech(t *testing.T) {
+	var calls []toolIn
+	var bodies []string
+	step := `{"content":[{"type":"tool_use","id":"t1","name":"steps","input":{"steps":"open name=\"beta\""}}],"usage":{}}`
+	done := `{"content":[{"type":"text","text":"Done."}],"usage":{}}`
+	api := scriptedModel(t, &bodies, step, done, done)
+	said := [][]string{nil, {"and then open reports"}, {"thanks"}}
+	more := func() []string {
+		if len(said) == 0 {
+			return nil
+		}
+		s := said[0]
+		said = said[1:]
+		return s
+	}
+	answer, _, err := Run(context.Background(), fakeTools(t, false, &calls), "open beta",
+		Options{Screen: "hc-x", Model: "sonnet", MaxTurns: 5, BaseURL: api.URL, Key: "k", Log: io.Discard, More: more})
+	if err != nil || answer != "Done." {
+		t.Fatalf("answer %q, err %v", answer, err)
+	}
+	if len(bodies) != 3 {
+		t.Fatalf("%d model calls, want 3", len(bodies))
+	}
+	if !strings.Contains(bodies[1], "and then open reports") || !strings.Contains(bodies[2], "thanks") {
+		t.Fatalf("speech missing:\n%s\n%s", bodies[1], bodies[2])
+	}
+}

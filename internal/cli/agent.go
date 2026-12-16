@@ -150,7 +150,7 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 			select {
 			case task := <-ov.Tasks:
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: turns,
-					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Ask, Overlay: ov}, timeout, memPath)
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Ask, Overlay: ov, More: moreSpeech(e, ov)}, timeout, memPath)
 			case <-ov.Done:
 				break tasks
 			}
@@ -158,6 +158,23 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 		ov.Close()
 		fmt.Fprintln(e.Stderr, "the overlay went away: starting it again")
 		time.Sleep(time.Second)
+	}
+}
+
+// moreSpeech takes the sentences that the human said during a task, so
+// that they join it instead of waiting for it to end.
+func moreSpeech(e *Env, ov *agent.Overlay) func() []string {
+	return func() []string {
+		var said []string
+		for {
+			select {
+			case s := <-ov.Tasks:
+				fmt.Fprintf(e.Stderr, "heard: %s\n", s)
+				said = append(said, s)
+			default:
+				return said
+			}
+		}
 	}
 }
 
@@ -175,13 +192,12 @@ func serveTask(e *Env, cs agent.Session, ov *agent.Overlay, task string, o agent
 		fail(fmt.Errorf("the screen is locked"))
 		return
 	}
-	win, err := focusedWindow("")
-	if err != nil {
-		fail(err)
-		return
+	o.Title = "none: no window is open"
+	if win, err := focusedWindow(""); err == nil { // an empty workspace still takes tasks, such as opening an app
+		o.Window, o.Title = win.Address, win.Class+": "+win.Title
 	}
-	o.Window, o.Title = win.Address, win.Class+": "+win.Title
 	desktopContext(&o)
+	var err error
 	if o.Memory, err = agent.LoadMemory(memPath); err != nil { // the human may have edited it
 		fail(err)
 		return
