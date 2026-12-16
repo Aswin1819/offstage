@@ -80,7 +80,8 @@ func TestRunStepsThenAnswer(t *testing.T) {
 	if st.Turns != 2 || st.InputTokens != 33 || st.OutputTokens != 9 {
 		t.Fatalf("stats %+v", st)
 	}
-	// snapshot, steps, snapshot after steps
+	// snapshot, steps, snapshot after steps (the tree reads around an action are not counted)
+	calls = acts(calls)
 	if len(calls) != 3 || calls[1].Screen != "hc-x" || calls[1].Source != "mixed" || calls[1].Steps != `open name="beta"` {
 		t.Fatalf("calls %+v", calls)
 	}
@@ -111,6 +112,7 @@ func TestRunGuardAsks(t *testing.T) {
 		if err != nil || asked != 1 {
 			t.Fatalf("allow=%v: asked %d, err %v", allow, asked, err)
 		}
+		calls = acts(calls)
 		acked := calls[len(calls)-1].Ack != "" || (len(calls) > 2 && calls[2].Ack != "")
 		if acked != allow {
 			t.Fatalf("allow=%v: calls %+v", allow, calls)
@@ -193,4 +195,26 @@ func TestRelocateStaleRefs(t *testing.T) {
 	if plain("window launch Google Chrome") != "Opening Google Chrome" {
 		t.Error(plain("window launch Google Chrome"))
 	}
+}
+
+func TestChangesNamesNewAndGone(t *testing.T) {
+	a := "rev: 1\n[e1] link \"Feed\" (1,1)\n[e2] button \"Search\" (2,2)"
+	b := "rev: 2\n[e1] button \"Search\" (2,3)\n[e5] link \"Qilin Lab\" (4,4)"
+	if got := changes(a, b); got != `1 new (link "Qilin Lab"); 1 gone (link "Feed")` {
+		t.Errorf("changes = %q", got)
+	}
+	if got := changes(a, a); got != "" {
+		t.Errorf("no change = %q", got)
+	}
+}
+
+// acts drops the tree reads that watch an action.
+func acts(calls []toolIn) []toolIn {
+	var out []toolIn
+	for _, c := range calls {
+		if c.Source != "atspi" || c.Steps != "" {
+			out = append(out, c)
+		}
+	}
+	return out
 }

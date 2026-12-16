@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -43,7 +44,7 @@ Prefer steps, and put as much of the task as you can in one steps call: each cal
 Call screenshot only when the text is not enough: icons without labels, colours, shapes or layout. Then use click at screen pixels: divide the image pixels of a scaled screenshot by its scale.
 Never click an element only to learn what it does.
 Do what the human means, to the end, without asking: "search for my company page" means find the page and open it, not stop at the results. Pick the most likely reading from the task, the screen, your notes and earlier tasks. Ask only when a wrong guess would be costly.
-Pages and apps take time to load. After a navigation or a launch, and when the view looks unfinished, call wait_loaded before you act or answer. Never answer that something "was still loading".
+Pages and apps take time to load. After a navigation or a launch, and when the view looks unfinished, call wait_loaded before you act or answer. When a result says "Settled", the screen is ready: do not call wait_loaded. Never answer that something "was still loading".
 Before you answer, make sure the screen shows the result. When a step failed, do not say that it worked: try another way.
 Never change anything that the task does not ask for. When an action is refused, do not retry it.
 When the task is done, reply with a short plain answer and no tool call. The human reads your text in a small bubble: write one or two short sentences in plain words, with no links, refs, code or locators.`
@@ -419,6 +420,75 @@ func stale(text string) bool {
 	return strings.Contains(text, "no AT-SPI window") || strings.Contains(text, "unknown ref") || strings.Contains(text, "stale_ref")
 }
 
+// watch reads the tree every 300 ms after an action until it stays the same
+// or 3 s pass, and returns what changed and when, counted from the start of
+// the action. So the model sees time pass, as a human who watches the
+// screen does, without a video.
+func watch(ctx context.Context, cs Session, o Options, before string, start time.Time) string {
+	var log []string
+	last, prev := before, ""
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && ctx.Err() == nil; {
+		now, err := lookAt(ctx, cs, o, "atspi")
+		if err != nil {
+			break
+		}
+		if c := changes(last, now); c != "" {
+			log = append(log, fmt.Sprintf("+%.1f s: %s", time.Since(start).Seconds(), c))
+		} else if body(now) == body(prev) {
+			return "While acting: " + orNothing(log) + fmt.Sprintf("\nSettled at +%.1f s.", time.Since(start).Seconds())
+		}
+		last, prev = now, now
+		time.Sleep(300 * time.Millisecond)
+	}
+	return "While acting: " + orNothing(log) + fmt.Sprintf("\nStill changing at +%.1f s.", time.Since(start).Seconds())
+}
+
+func orNothing(log []string) string {
+	if len(log) == 0 {
+		return "nothing changed."
+	}
+	return "\n" + strings.Join(log, "\n")
+}
+
+// changes says which named elements came and went between two views.
+func changes(a, b string) string {
+	names := func(v string) map[string]bool {
+		m := map[string]bool{}
+		for _, x := range viewLine.FindAllStringSubmatch(v, -1) {
+			if x[3] != "" {
+				m[x[2]+" \""+x[3]+"\""] = true
+			}
+		}
+		return m
+	}
+	was, is := names(a), names(b)
+	diff := func(x, y map[string]bool) []string {
+		var out []string
+		for k := range x {
+			if !y[k] {
+				out = append(out, k)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	added, gone := diff(is, was), diff(was, is)
+	sample := func(l []string) string {
+		if len(l) > 4 {
+			return strings.Join(l[:4], ", ") + ", …"
+		}
+		return strings.Join(l, ", ")
+	}
+	var parts []string
+	if len(added) > 0 {
+		parts = append(parts, fmt.Sprintf("%d new (%s)", len(added), sample(added)))
+	}
+	if len(gone) > 0 {
+		parts = append(parts, fmt.Sprintf("%d gone (%s)", len(gone), sample(gone)))
+	}
+	return strings.Join(parts, "; ")
+}
+
 // manage runs the window tool and moves the work to the window it returns.
 func manage(ctx context.Context, cs Session, o *Options, args map[string]any) ([]block, bool) {
 	logCall(o.Log, "window", args)
@@ -513,11 +583,16 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 		}
 	}
 	logCall(o.Log, name, args)
+	var before string
+	start := time.Now()
 	if name == "steps" || name == "click" {
 		if err := o.Overlay.Acquire(ctx); err != nil {
 			return []block{{"type": "text", "text": err.Error()}}, true
 		}
 		defer o.Overlay.Release()
+		if v, err := lookAt(ctx, cs, o, "atspi"); err == nil && nodes(v) > 0 {
+			before, start = v, time.Now() // the tree to compare with while the action runs
+		}
 	}
 	switch name {
 	case "click":
@@ -585,7 +660,12 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 	if name == "snapshot" && !res.IsError && o.seen != nil {
 		*o.seen = resultText(res)
 	}
-	if name == "steps" {
+	if before != "" {
+		w := watch(ctx, cs, o, before, start)
+		fmt.Fprintln(o.Log, "  "+strings.ReplaceAll(w, "\n", " | "))
+		out = append(out, block{"type": "text", "text": w})
+	}
+	if name == "steps" || (name == "click" && before != "") {
 		if view, err := look(ctx, cs, o); err == nil {
 			out = append(out, block{"type": "text", "text": "Screen now:\n" + view})
 		}
