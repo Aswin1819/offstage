@@ -336,9 +336,20 @@ impl Ptt {
     pub fn set(&mut self, down: bool) {
         if down != self.down {
             self.down = down;
-            let ev = InputEvent::new(EventType::KEY.0, KeyCode::KEY_RIGHTCTRL.code(), down as i32);
-            if let Err(e) = self.dev.emit(&[ev]) {
-                eprintln!("offstage-overlay: push-to-talk key: {e}");
+            let key = |k: KeyCode, v: i32| InputEvent::new(EventType::KEY.0, k.code(), v);
+            let mods = [KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTSHIFT];
+            // The Copilot key also holds Win+Shift, and Wispr ignores Right Ctrl
+            // with other modifiers down. A press and release here clears them
+            // for Wispr; Hyprland ignores this device.
+            let mut batches = vec![vec![key(KeyCode::KEY_RIGHTCTRL, down as i32)]];
+            if down {
+                batches.insert(0, mods.iter().map(|&k| key(k, 1)).collect());
+                batches.insert(1, mods.iter().map(|&k| key(k, 0)).collect());
+            }
+            for b in batches {
+                if let Err(e) = self.dev.emit(&b) {
+                    eprintln!("offstage-overlay: push-to-talk key: {e}");
+                }
             }
         }
     }
