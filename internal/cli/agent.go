@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/hexadecimil/offstage/internal/agent"
+	"github.com/hexadecimil/offstage/internal/hypr"
 	"github.com/hexadecimil/offstage/internal/mcpserver"
 	"github.com/hexadecimil/offstage/internal/proc"
 )
@@ -25,12 +27,21 @@ func runAgent(e *Env) int {
 	timeout := fs.Duration("timeout", 3*time.Minute, "most time for the whole task")
 	window := fs.String("window", "", "with -screen desktop: the one window to work on, by address or app class")
 	showOverlay := fs.Bool("overlay", false, "show the agent's cursor, words and approval card on the human's screen (needs offstage-overlay and -screen desktop)")
+	serve := fs.Bool("serve", false, "stay running and take the tasks that the human speaks or types into the overlay; each works on the window that had focus (implies -screen desktop -overlay)")
+	memPath := fs.String("context", "", "file that keeps earlier tasks for follow-ups; the model prunes it (default with -serve: "+agent.DefaultMemoryPath()+")")
 	if err := e.parse(fs); err != nil {
 		return ExitUsage
 	}
 	task := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if *serve && *memPath == "" {
+		*memPath = agent.DefaultMemoryPath()
+	}
+	if *serve && task == "" && (*scr == "" || *scr == "desktop") && *window == "" {
+		return serveAgent(e, *model, *turns, *timeout, *memPath)
+	}
 	if *scr == "" || task == "" {
-		return e.errorf(`usage: offstage agent -screen NAME [-model opus] [-max-turns 20] [-timeout 3m] [-overlay] "task"`)
+		return e.errorf(`usage: offstage agent -screen NAME [-model opus] [-max-turns 20] [-timeout 3m] [-overlay] [-context FILE] "task"
+       offstage agent -serve [-model opus] [-context FILE]`)
 	}
 	if *showOverlay && (*scr != "desktop" || *window == "") {
 		// a read of the whole output would also read the overlay's own words
@@ -43,13 +54,15 @@ func runAgent(e *Env) int {
 		}
 		*window = addr
 	}
-	key := os.Getenv("ANTHROPIC_API_KEY")
-	if key == "" {
-		return e.errorf("set ANTHROPIC_API_KEY (and ANTHROPIC_BASE_URL for a proxy)")
+	base, key, err := apiConfig()
+	if err != nil {
+		return e.fail(err)
 	}
-	base := os.Getenv("ANTHROPIC_BASE_URL")
-	if base == "" {
-		base = "https://api.anthropic.com"
+	var mem *agent.Memory
+	if *memPath != "" {
+		if mem, err = agent.LoadMemory(*memPath); err != nil {
+			return e.fail(err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
@@ -84,7 +97,7 @@ func runAgent(e *Env) int {
 		}()
 	}
 	answer, st, err := agent.Run(ctx, cs, task, agent.Options{Screen: *scr, Window: *window, Model: *model, MaxTurns: *turns,
-		BaseURL: base, Key: key, Log: e.Stderr, Ask: ask, Overlay: ov})
+		BaseURL: base, Key: key, Log: e.Stderr, Ask: ask, Overlay: ov, Memory: mem})
 	fmt.Fprintf(e.Stderr, "turns=%d screenshots=%d input_tokens=%d output_tokens=%d elapsed=%.1fs\n",
 		st.Turns, st.Screenshots, st.InputTokens, st.OutputTokens, st.Elapsed.Seconds())
 	if err != nil {
@@ -92,6 +105,117 @@ func runAgent(e *Env) int {
 	}
 	fmt.Fprintln(e.Stdout, answer)
 	return ExitOK
+}
+
+// apiConfig reads the Messages API settings from the environment.
+func apiConfig() (base, key string, _ error) {
+	key = os.Getenv("ANTHROPIC_API_KEY")
+	if key == "" {
+		return "", "", fmt.Errorf("set ANTHROPIC_API_KEY (and ANTHROPIC_BASE_URL for a proxy)")
+	}
+	base = os.Getenv("ANTHROPIC_BASE_URL")
+	if base == "" {
+		base = "https://api.anthropic.com"
+	}
+	return base, key, nil
+}
+
+// serveAgent runs the tasks that the human gives through the overlay, one
+// at a time, until it is killed. Each task works on the window that had
+// focus when the human gave it, and sees the memory of earlier tasks.
+func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath string) int {
+	base, key, err := apiConfig()
+	if err != nil {
+		return e.fail(err)
+	}
+	cs, err := mcpserver.Connect(context.Background())
+	if err != nil {
+		return e.fail(err)
+	}
+	defer cs.Close()
+	for {
+		ov, err := startOverlay()
+		if err != nil {
+			return e.fail(err)
+		}
+		ov.Listen()
+		fmt.Fprintln(e.Stderr, "waiting for tasks from the overlay")
+	tasks:
+		for {
+			select {
+			case task := <-ov.Tasks:
+				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: turns,
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Ask, Overlay: ov}, timeout, memPath)
+			case <-ov.Done:
+				break tasks
+			}
+		}
+		ov.Close()
+		fmt.Fprintln(e.Stderr, "the overlay went away: starting it again")
+		time.Sleep(time.Second)
+	}
+}
+
+func serveTask(e *Env, cs agent.Session, ov *agent.Overlay, task string, o agent.Options, timeout time.Duration, memPath string) {
+	fmt.Fprintf(e.Stderr, "task: %s\n", task)
+	fail := func(err error) {
+		fmt.Fprintln(e.Stderr, "error:", err)
+		ov.Say("Failed: " + err.Error())
+	}
+	select {
+	case <-ov.Stopped: // a Stop from before this task
+	default:
+	}
+	if sessionLocked() {
+		fail(fmt.Errorf("the screen is locked"))
+		return
+	}
+	win, err := focusedWindow("")
+	if err != nil {
+		fail(err)
+		return
+	}
+	o.Window, o.Title = win.Address, win.Class+": "+win.Title
+	if o.Memory, err = agent.LoadMemory(memPath); err != nil { // the human may have edited it
+		fail(err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	go func() {
+		select {
+		case <-ov.Stopped:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	ov.Busy(true)
+	defer ov.Busy(false)
+	answer, st, err := agent.Run(ctx, cs, task, o)
+	fmt.Fprintf(e.Stderr, "turns=%d screenshots=%d input_tokens=%d output_tokens=%d elapsed=%.1fs\n",
+		st.Turns, st.Screenshots, st.InputTokens, st.OutputTokens, st.Elapsed.Seconds())
+	switch {
+	case ctx.Err() == context.Canceled:
+		ov.Say("Stopped.")
+	case err != nil:
+		fail(err)
+	default:
+		fmt.Fprintln(e.Stderr, "answer:", answer)
+	}
+}
+
+// sessionLocked reports whether a screen locker runs. The agent must not
+// work behind the lock screen.
+func sessionLocked() bool {
+	comms, _ := filepath.Glob("/proc/[0-9]*/comm")
+	for _, c := range comms {
+		b, _ := os.ReadFile(c)
+		switch strings.TrimSpace(string(b)) {
+		case "hyprlock", "swaylock", "gtklock", "waylock":
+			return true
+		}
+	}
+	return false
 }
 
 // startOverlay connects to offstage-overlay, and starts it from PATH when it
@@ -127,22 +251,29 @@ func desktopWindow(w string) (string, error) {
 	if strings.HasPrefix(w, "0x") {
 		return w, nil
 	}
+	c, err := focusedWindow(w)
+	return c.Address, err
+}
+
+// focusedWindow returns the most recently focused window of the app class,
+// or of any class when class is empty.
+func focusedWindow(class string) (hypr.Client, error) {
 	d, err := openDesktop()
 	if err != nil {
-		return "", err
+		return hypr.Client{}, err
 	}
 	wins, err := d.Windows()
 	if err != nil {
-		return "", err
+		return hypr.Client{}, err
 	}
 	best := -1
 	for i, c := range wins {
-		if strings.EqualFold(c.Class, w) && (best < 0 || c.FocusHistoryID < wins[best].FocusHistoryID) {
+		if (class == "" || strings.EqualFold(c.Class, class)) && (best < 0 || c.FocusHistoryID < wins[best].FocusHistoryID) {
 			best = i
 		}
 	}
 	if best < 0 {
-		return "", fmt.Errorf("no window of class %q (offstage desktop windows)", w)
+		return hypr.Client{}, fmt.Errorf("no window of class %q (offstage desktop windows)", class)
 	}
-	return wins[best].Address, nil
+	return wins[best], nil
 }

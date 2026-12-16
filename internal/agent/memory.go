@@ -1,0 +1,201 @@
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// Memory keeps the conversation of earlier tasks in a file, so that a
+// later task can build on them. The model prunes it itself with the forget
+// tool. The human can edit or delete the file between tasks.
+type Memory struct {
+	Path  string `json:"-"`
+	Next  int    `json:"next"`
+	Tasks []Task `json:"tasks"`
+}
+
+// Task is one task, or a note that replaced forgotten tasks.
+type Task struct {
+	ID       int     `json:"id"`
+	Messages []block `json:"messages"`
+}
+
+// DefaultMemoryPath is $XDG_STATE_HOME/offstage/agent-context.json.
+func DefaultMemoryPath() string {
+	dir := os.Getenv("XDG_STATE_HOME")
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(dir, "offstage", "agent-context.json")
+}
+
+// LoadMemory reads the memory file. A missing file is an empty memory.
+func LoadMemory(path string) (*Memory, error) {
+	m := &Memory{Path: path, Next: 1}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return m, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, m); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	for _, t := range m.Tasks {
+		for _, msg := range t.Messages {
+			// JSON gives []any; the request code wants []block
+			if list, ok := msg["content"].([]any); ok {
+				content := make([]block, 0, len(list))
+				for _, c := range list {
+					if b, ok := c.(map[string]any); ok {
+						content = append(content, b)
+					}
+				}
+				msg["content"] = content
+			}
+		}
+		m.Next = max(m.Next, t.ID+1)
+	}
+	return m, nil
+}
+
+// Save writes the memory file. Only its owner can read it.
+func (m *Memory) Save() error {
+	if m == nil {
+		return nil
+	}
+	data, err := json.MarshalIndent(m, "", " ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(m.Path), 0o700); err != nil {
+		return err
+	}
+	tmp := m.Path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, m.Path)
+}
+
+// history returns the messages of all kept tasks, oldest first.
+func (m *Memory) history() []block {
+	if m == nil {
+		return nil
+	}
+	var out []block
+	for _, t := range m.Tasks {
+		out = append(out, t.Messages...)
+	}
+	return out
+}
+
+// summary tells the model what its memory holds.
+func (m *Memory) summary(current int) string {
+	var ids []string
+	size := 0
+	for _, t := range m.Tasks {
+		if t.ID != current {
+			ids = append(ids, fmt.Sprint(t.ID))
+		}
+		raw, _ := json.Marshal(t.Messages)
+		size += len(raw)
+	}
+	if len(ids) == 0 {
+		return "Memory: empty."
+	}
+	return fmt.Sprintf("Memory: earlier tasks %s, about %d tokens.", strings.Join(ids, ", "), size/4)
+}
+
+// begin adds a task to the memory and returns its ID.
+func (m *Memory) begin(msgs []block) int {
+	id := m.Next
+	m.Next++
+	m.Tasks = append(m.Tasks, Task{ID: id, Messages: msgs})
+	return id
+}
+
+// set replaces the messages of task id.
+func (m *Memory) set(id int, msgs []block) {
+	for i := range m.Tasks {
+		if m.Tasks[i].ID == id {
+			m.Tasks[i].Messages = msgs
+		}
+	}
+}
+
+// forget drops the tasks ids, except current. A non-empty note takes the
+// place of the first dropped task. It returns what it did.
+func (m *Memory) forget(ids []int, note string, current int) string {
+	var kept []Task
+	var dropped []string
+	at := -1
+	for _, t := range m.Tasks {
+		if t.ID != current && slices.Contains(ids, t.ID) {
+			dropped = append(dropped, fmt.Sprint(t.ID))
+			if at < 0 {
+				at = len(kept)
+			}
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if len(dropped) == 0 {
+		return "Nothing forgotten: no such earlier task."
+	}
+	if note = strings.TrimSpace(note); note != "" {
+		n := Task{ID: m.Next, Messages: []block{
+			{"role": "user", "content": []block{{"type": "text", "text": fmt.Sprintf("[task %d] Note on forgotten tasks %s: %s", m.Next, strings.Join(dropped, ", "), note)}}},
+			{"role": "assistant", "content": []block{{"type": "text", "text": "Noted."}}},
+		}}
+		m.Next++
+		kept = slices.Insert(kept, at, n)
+	}
+	m.Tasks = kept
+	return fmt.Sprintf("Forgot tasks %s. %s", strings.Join(dropped, ", "), m.summary(current))
+}
+
+// closeTask makes the messages of an unfinished task end with an assistant
+// text, so that the next task can follow them.
+func closeTask(msgs []block, why string) []block {
+	last := msgs[len(msgs)-1]
+	if last["role"] == "assistant" {
+		var results []block
+		for _, b := range last["content"].([]block) {
+			if b["type"] == "tool_use" {
+				results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": "not run: " + why, "is_error": true})
+			}
+		}
+		if len(results) == 0 {
+			return msgs
+		}
+		msgs = append(msgs, block{"role": "user", "content": results})
+	}
+	return append(msgs, block{"role": "assistant", "content": []block{{"type": "text", "text": "(The task ended: " + why + ")"}}})
+}
+
+// forgetTool is the tool definition that the model gets with a memory.
+var forgetTool = block{
+	"name": "forget",
+	"description": "Drop earlier tasks from your memory when they no longer help with what the human asks now, for example old screen views or a finished topic. " +
+		"A note takes their place: keep in it the facts that you still need. Forget all earlier tasks when the human asks for a fresh start.",
+	"input_schema": block{
+		"type": "object",
+		"properties": block{
+			"tasks": block{"type": "array", "items": block{"type": "integer"}, "description": "IDs of earlier tasks"},
+			"note":  block{"type": "string", "description": "short facts to keep, or empty"},
+		},
+		"required": []string{"tasks"},
+	},
+}
+
+const memoryPrompt = `
+You keep a memory of earlier tasks with the human; each starts with [task N]. Use it to understand follow-ups such as "reply to him too". The memory costs tokens on every call, so call forget for earlier tasks that do not help with the current one.`

@@ -51,8 +51,22 @@ func TestOverlayProtocol(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Stop did not close Stopped")
 	}
+	conn.Write([]byte("{\"task\":\"open beta\"}\n{\"stop\":true}\n"))
+	select {
+	case task := <-ov.Tasks:
+		if task != "open beta" {
+			t.Fatalf("task %q", task)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no task from the overlay")
+	}
 	if ov.Ask("again?") {
 		t.Fatal("Ask after Stop = true")
+	}
+	select {
+	case <-ov.Stopped: // Ask passes the Stop on to the run
+	default:
+		t.Fatal("Ask took the Stop away from the run")
 	}
 	var none *Overlay
 	none.Say("nothing") // a nil overlay does nothing

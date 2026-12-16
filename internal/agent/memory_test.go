@@ -1,0 +1,93 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// scriptedModel answers with outs in turn and keeps the request bodies.
+func scriptedModel(t *testing.T, bodies *[]string, outs ...string) *httptest.Server {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		*bodies = append(*bodies, string(raw))
+		if len(*bodies) > len(outs) {
+			http.Error(w, "no more answers", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(outs[len(*bodies)-1]))
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestMemoryCarriesAndForgets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ctx.json")
+	var calls []toolIn
+	var first []map[string]any
+	mem, err := LoadMemory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := Options{Screen: "hc-x", Model: "opus", MaxTurns: 5, BaseURL: fakeModel(t, &first).URL, Key: "k", Log: io.Discard, Memory: mem}
+	if _, _, err := Run(context.Background(), fakeTools(t, false, &calls), "open beta", o); err != nil {
+		t.Fatal(err)
+	}
+
+	// a new process reads the file back
+	if o.Memory, err = LoadMemory(path); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	o.BaseURL = scriptedModel(t, &bodies,
+		`{"content":[{"type":"tool_use","id":"f1","name":"forget","input":{"tasks":[1],"note":"beta is open"}}],"usage":{}}`,
+		`{"content":[{"type":"text","text":"Done."}],"usage":{}}`).URL
+	answer, _, err := Run(context.Background(), fakeTools(t, false, &calls), "now close it", o)
+	if err != nil || answer != "Done." {
+		t.Fatalf("answer %q, err %v", answer, err)
+	}
+	if !strings.Contains(bodies[0], "Opened beta.") || !strings.Contains(bodies[0], `[task 2] Memory: earlier tasks 1`) ||
+		!strings.Contains(bodies[0], `"name":"forget"`) {
+		t.Fatalf("first call lacks the earlier task or the forget tool: %s", bodies[0])
+	}
+	if strings.Contains(bodies[1], "Opened beta.") || !strings.Contains(bodies[1], "Note on forgotten tasks 1: beta is open") {
+		t.Fatalf("second call still holds task 1 or lacks the note: %s", bodies[1])
+	}
+	saved, err := LoadMemory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int
+	for _, task := range saved.Tasks {
+		ids = append(ids, task.ID)
+	}
+	if len(ids) != 2 || ids[0] != 3 || ids[1] != 2 {
+		t.Fatalf("saved tasks %v, want the note 3 then task 2", ids)
+	}
+}
+
+func TestMemoryClosesFailedTask(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ctx.json")
+	mem, _ := LoadMemory(path)
+	var calls []toolIn
+	var bodies []string
+	api := scriptedModel(t, &bodies,
+		`{"content":[{"type":"tool_use","id":"s1","name":"steps","input":{"steps":"click name=\"x\""}}],"usage":{}}`)
+	_, _, err := Run(context.Background(), fakeTools(t, false, &calls), "click x",
+		Options{Screen: "hc-x", Model: "opus", MaxTurns: 5, BaseURL: api.URL, Key: "k", Log: io.Discard, Memory: mem})
+	if err == nil {
+		t.Fatal("want the API error")
+	}
+	saved, _ := LoadMemory(path)
+	msgs := saved.Tasks[0].Messages
+	raw, _ := json.Marshal(msgs[len(msgs)-1])
+	if msgs[len(msgs)-1]["role"] != "assistant" || !strings.Contains(string(raw), "The task ended") {
+		t.Fatalf("task does not end with an assistant note: %s", raw)
+	}
+}

@@ -54,6 +54,8 @@ type Options struct {
 	Log      io.Writer         // progress lines
 	Ask      func(string) bool // asks the human to allow a blocked action; nil denies
 	Overlay  *Overlay          // shows the work on the human's screen; nil shows nothing
+	Memory   *Memory           // earlier tasks; nil starts with none and keeps none
+	Title    string            // names the window in the task message
 }
 
 // Stats sums a run.
@@ -72,7 +74,7 @@ type block = map[string]any
 
 // Run gives the task to the model and runs its tool calls until it answers
 // without a tool call. It returns the answer.
-func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st Stats, _ error) {
+func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st Stats, err error) {
 	start := time.Now()
 	defer func() { st.Elapsed = time.Since(start) }()
 	model, extra := o.Model, map[string]any(nil)
@@ -87,10 +89,35 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	if err != nil {
 		return "", st, err
 	}
-	msgs := []block{{"role": "user", "content": []block{{"type": "text", "text": "Task: " + task + "\n\nScreen now:\n" + view}}}}
+	head, sys := "Task: "+task, system
+	if o.Title != "" {
+		head = "Window: " + o.Title + "\n" + head
+	}
+	msgs := []block{{"role": "user", "content": []block{{"type": "text", "text": head + "\n\nScreen now:\n" + view}}}}
+	mem, id := o.Memory, 0
+	if mem != nil {
+		tools = append([]block{forgetTool}, tools...)
+		sys += memoryPrompt
+		id = mem.begin(msgs)
+		msgs[0]["content"].([]block)[0]["text"] = fmt.Sprintf("[task %d] %s\n%s", id, mem.summary(id), msgs[0]["content"].([]block)[0]["text"])
+		defer func() {
+			if err != nil {
+				msgs = closeTask(msgs, err.Error())
+			}
+			mem.set(id, msgs)
+			if err := mem.Save(); err != nil {
+				fmt.Fprintln(o.Log, "memory:", err)
+			}
+		}()
+	}
 	for st.Turns < o.MaxTurns {
 		st.Turns++
-		resp, err := post(ctx, o, model, extra, tools, msgs)
+		all := msgs
+		if mem != nil {
+			mem.set(id, msgs)
+			all = mem.history()
+		}
+		resp, err := post(ctx, o, model, extra, sys, tools, all)
 		if err != nil {
 			return "", st, err
 		}
@@ -108,6 +135,18 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 				args, _ := b["input"].(map[string]any)
 				if b["name"] == "screenshot" {
 					st.Screenshots++
+				}
+				if b["name"] == "forget" && mem != nil {
+					var ids []int
+					for _, v := range asList(args["tasks"]) {
+						if f, ok := v.(float64); ok {
+							ids = append(ids, int(f))
+						}
+					}
+					note, _ := args["note"].(string)
+					logCall(o.Log, "forget", args)
+					results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": mem.forget(ids, note, id)})
+					continue
 				}
 				content, isErr := call(ctx, cs, o, fmt.Sprint(b["name"]), args)
 				results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": content, "is_error": isErr})
@@ -254,7 +293,7 @@ type response struct {
 
 // post sends one Messages API request. The newest user message carries the
 // cache breakpoint, so each call reads the earlier turns from the cache.
-func post(ctx context.Context, o Options, model string, extra map[string]any, tools, msgs []block) (*response, error) {
+func post(ctx context.Context, o Options, model string, extra map[string]any, sys string, tools, msgs []block) (*response, error) {
 	for i, m := range msgs {
 		if m["role"] != "user" {
 			continue
@@ -269,7 +308,7 @@ func post(ctx context.Context, o Options, model string, extra map[string]any, to
 	}
 	body := block{
 		"model": model, "max_tokens": 4096, "tools": tools, "messages": msgs,
-		"system": []block{{"type": "text", "text": system, "cache_control": block{"type": "ephemeral"}}},
+		"system": []block{{"type": "text", "text": sys, "cache_control": block{"type": "ephemeral"}}},
 	}
 	for k, v := range extra {
 		body[k] = v
@@ -322,6 +361,11 @@ func logCall(w io.Writer, name string, args map[string]any) {
 		}
 	}
 	fmt.Fprintf(w, "> %s %s\n", name, strings.ReplaceAll(strings.Join(parts, " "), "\n", " | "))
+}
+
+func asList(v any) []any {
+	l, _ := v.([]any)
+	return l
 }
 
 func firstLine(s string) string {

@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync"
 )
 
 // Overlay talks to offstage-overlay (contrib/overlay), which draws the
@@ -15,8 +14,9 @@ import (
 type Overlay struct {
 	conn    net.Conn
 	answers chan bool
-	stop    sync.Once
-	Stopped chan struct{} // closed when the human presses Stop
+	Stopped chan struct{} // gets a value when the human presses Stop
+	Tasks   chan string   // tasks that the human spoke or typed into the overlay
+	Done    chan struct{} // closed when the overlay goes away
 }
 
 // OverlaySocket is the socket path of offstage-overlay.
@@ -33,26 +33,42 @@ func DialOverlay(path string) (*Overlay, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &Overlay{conn: conn, answers: make(chan bool, 1), Stopped: make(chan struct{})}
+	o := &Overlay{conn: conn, answers: make(chan bool, 1), Stopped: make(chan struct{}, 1),
+		Tasks: make(chan string, 4), Done: make(chan struct{})}
 	go func() {
+		defer close(o.Done)
 		sc := bufio.NewScanner(conn)
 		for sc.Scan() {
 			var m struct {
 				Answer string `json:"answer"`
 				Stop   bool   `json:"stop"`
+				Task   string `json:"task"`
 			}
 			if json.Unmarshal(sc.Bytes(), &m) != nil {
 				continue
 			}
 			if m.Stop {
-				o.stop.Do(func() { close(o.Stopped) })
+				o.signalStop()
 			}
 			if m.Answer != "" {
 				o.answers <- m.Answer == "yes"
 			}
+			if m.Task != "" {
+				select {
+				case o.Tasks <- m.Task:
+				default: // the agent is busy and has tasks waiting
+				}
+			}
 		}
 	}()
 	return o, nil
+}
+
+func (o *Overlay) signalStop() {
+	select {
+	case o.Stopped <- struct{}{}:
+	default:
+	}
 }
 
 func (o *Overlay) send(m map[string]any) {
@@ -79,9 +95,18 @@ func (o *Overlay) Ask(q string) bool {
 	case yes := <-o.answers:
 		return yes
 	case <-o.Stopped:
+		o.signalStop() // the run still has to stop
 		return false
 	}
 }
+
+// Listen asks the overlay to take spoken or typed tasks from the human,
+// and to stay open while this connection lasts.
+func (o *Overlay) Listen() { o.send(map[string]any{"listen": true}) }
+
+// Busy shows the Stop pill while a task runs, and fades the agent away
+// after it.
+func (o *Overlay) Busy(busy bool) { o.send(map[string]any{"busy": busy}) }
 
 // Close drops the connection. The bubble keeps the last words until the
 // overlay exits.
