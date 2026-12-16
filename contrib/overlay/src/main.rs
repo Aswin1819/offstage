@@ -139,6 +139,7 @@ struct State {
     frames: u64,
     bubble: String,
     ask: Option<(String, usize)>,
+    ask_until: Option<Instant>, // a countdown card: the action runs at this time
     clients: Vec<Option<UnixStream>>,
     size: (f64, f64),
     origin: Option<(f64, f64)>, // global logical position of the overlay's monitor
@@ -353,7 +354,7 @@ fn build(app: &gtk4::Application) {
                     return;
                 };
                 s.send(client, &format!(r#"{{"answer":"{answer}"}}"#));
-                s.ask = None;
+                (s.ask, s.ask_until) = (None, None);
                 drop(s);
                 input_region(&win, &state.borrow());
             }
@@ -497,6 +498,7 @@ fn build(app: &gtk4::Application) {
                     }
                     if let Some(t) = m["ask"].as_str() {
                         s.ask = Some((t.into(), id));
+                        s.ask_until = m["countdown"].as_f64().map(|n| Instant::now() + Duration::from_secs_f64(n.clamp(1.0, 30.0)));
                         region = true;
                     }
                     if m["quit"].as_bool() == Some(true) {
@@ -537,6 +539,14 @@ fn build(app: &gtk4::Application) {
             region = true; // the first draw gives the size: place the pill's input
         }
         let now = Instant::now();
+        if let (Some(t), Some((_, client))) = (s.ask_until, s.ask.clone()) {
+            if now >= t {
+                // nobody cancelled: the action runs
+                s.send(client, r#"{"answer":"yes"}"#);
+                (s.ask, s.ask_until) = (None, None);
+                region = true;
+            }
+        }
         if s.ask.is_none() && s.listeners.is_empty() && now.duration_since(last) > IDLE {
             app.quit();
         }
@@ -1028,7 +1038,15 @@ fn draw_card(cr: &Context, s: &State) {
             cr.move_to(cx + 20.0, cy + 30.0 + 20.0 * i as f64);
             let _ = cr.show_text(l);
         }
-        for (bx, label, col) in [(cx + 20.0, "Allow", look().a), (cx + 200.0, "Deny", RED)] {
+        let left = s.ask_until.map(|u| u.saturating_duration_since(Instant::now()).as_secs_f64());
+        let go = left.map_or("Allow".to_string(), |l| format!("Do it now ({})", l.ceil() as u32));
+        if let Some(l) = left {
+            // the countdown bar shrinks along the card's bottom edge
+            rgba(cr, AMBER, 0.9);
+            rounded(cr, cx + 14.0, cy + ch - 8.0, (cw - 28.0) * (l / 3.0).min(1.0), 3.0, 1.5);
+            let _ = cr.fill();
+        }
+        for (bx, label, col) in [(cx + 20.0, go.as_str(), look().a), (cx + 200.0, if left.is_some() { "Cancel" } else { "Deny" }, RED)] {
             rgba(cr, col, 1.0);
             rounded(cr, bx, cy + ch - 46.0, 160.0, 32.0, 8.0);
             let _ = cr.fill();
