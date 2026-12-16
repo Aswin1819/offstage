@@ -284,6 +284,7 @@ func desktopContext(o *agent.Options) {
 		return manage(d, action, target, ws)
 	}
 	o.Clipboard = clipboard
+	o.Shell = true
 	o.Browser = func(addr string) bool {
 		wins, _ := d.Windows()
 		for _, w := range wins {

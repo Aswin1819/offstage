@@ -92,6 +92,11 @@ func (o *Overlay) send(m map[string]any) {
 // Say shows text in the bubble next to the agent cursor.
 func (o *Overlay) Say(text string) { o.send(map[string]any{"say": text}) }
 
+// Show opens a panel with a title, text and an optional image file.
+func (o *Overlay) Show(title, text, image string) {
+	o.send(map[string]any{"show": map[string]any{"title": title, "text": text, "image": image}})
+}
+
 // Click moves the agent cursor to the global point x,y and rings it.
 func (o *Overlay) Click(x, y float64) {
 	o.send(map[string]any{"cursor": []float64{x, y}})

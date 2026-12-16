@@ -82,6 +82,9 @@ type Options struct {
 	// full accessibility tree, so the agent reads it without OCR, which takes
 	// seconds a read. nil reads every window with OCR too.
 	Browser func(window string) bool
+	// Shell gives the model the shell tool: commands on the human's
+	// computer, with their own tools.
+	Shell bool
 
 	seen *string // the last text view, to find a stale ref again
 }
@@ -149,6 +152,21 @@ var pointTool = block{
 	},
 }
 
+// showTool is the tool definition that the model gets with an overlay.
+var showTool = block{
+	"name":        "show",
+	"description": "Show the human a panel on the screen with a title, text and an optional picture: a list, a table, command output, a summary, a screenshot file. It stays until the human closes it or the next show. Use it when the answer is too long for the bubble or the human asks to see something.",
+	"input_schema": block{
+		"type": "object",
+		"properties": block{
+			"title": block{"type": "string"},
+			"text":  block{"type": "string", "description": "plain text; lines starting with - become a list"},
+			"image": block{"type": "string", "description": "path of a PNG or JPEG file, optional"},
+		},
+		"required": []string{"title"},
+	},
+}
+
 // waitTool is the tool definition of wait_loaded.
 var waitTool = block{
 	"name":        "wait_loaded",
@@ -212,7 +230,11 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	}
 	tools = append([]block{waitTool}, tools...)
 	if o.Overlay != nil {
-		tools = append([]block{pointTool}, tools...)
+		tools = append([]block{pointTool, showTool}, tools...)
+	}
+	if o.Shell {
+		tools = append([]block{shellTool}, tools...)
+		sys += shellPrompt + catalog()
 	}
 	if o.seen == nil {
 		o.seen = new(string)
@@ -296,6 +318,15 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					content, isErr = manage(ctx, cs, &o, args)
 				case "clipboard":
 					content, isErr = clipboard(o, args)
+				case "shell":
+					content, isErr = shell(ctx, o, args)
+				case "show":
+					logCall(o.Log, "show", args)
+					title, _ := args["title"].(string)
+					text, _ := args["text"].(string)
+					image, _ := args["image"].(string)
+					o.Overlay.Show(title, text, image)
+					content = []block{{"type": "text", "text": "Shown to the human."}}
 				case "point":
 					logCall(o.Log, "point", args)
 					x, _ := args["x"].(float64)
