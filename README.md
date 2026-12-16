@@ -432,3 +432,5 @@ The fork is also verified on openSUSE Tumbleweed with Hyprland 0.56.2 (Lua confi
 ### Built-in agent
 
 `offstage agent -screen NAME "task"` gives a task to a Claude model. The model works on one screen through the `snapshot`, `steps`, `click` and `screenshot` tools. It reads the screen as text (the `mixed` source) and takes a screenshot only when the text is not enough. Set `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` for a proxy. The flags are `-model` (`opus` by default, `sonnet`, `haiku` or a model id), `-max-turns` (20) and `-timeout` (3m). When the guard blocks an action, the agent asks at the terminal. With no terminal, it denies the action.
+
+On the human's desktop, pass `-screen desktop -window CLASS` (an app class or a window address) and add `-overlay` to show the work on screen. `offstage-overlay` draws the agent's cursor, its clicks, its words and an approval card for guard blocks, plus a Stop button. Every other pixel passes clicks through to the windows below. Build it with `cargo install --path contrib/overlay` (GTK 4 and gtk4-layer-shell). The agent starts it from `PATH` when it does not run. The overlay exits after 120 s with no message.
