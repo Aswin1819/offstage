@@ -19,7 +19,7 @@ import (
 
 const perceiveTimeout = 30 * time.Second
 
-var actOps = []string{"click", "double_click", "type", "key", "hover", "scroll"}
+var actOps = []string{"click", "double_click", "open", "type", "key", "hover", "scroll"}
 
 // tableFile is the CLI's ref table of one screen, kept between two calls.
 type tableFile struct {

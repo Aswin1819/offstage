@@ -80,6 +80,14 @@ func desktopSend(ctx context.Context, input func(addr string) inputter, wins []h
 	// A textbox's action activates it (Enter): a click on it goes the pointer
 	// way. So does a menu title of a menu bar: its Press succeeds, but the
 	// menu does not open on Wayland.
+	// A mixed source acts on a tree node through its tree, and on OCR text
+	// through the pointer.
+	if m, ok := src.(*mixedSource); ok {
+		src = m.tree
+		if isOCRKey(n.Key) {
+			src = m.ocr
+		}
+	}
 	if op.Op == "click" && src.Name() == "atspi" && n.Role != "textbox" && !menuTitle(src, n.Key) {
 		if err := src.Press(ctx, n.Key); !unsupported(err) {
 			return "atspi", err
@@ -101,6 +109,10 @@ func desktopSend(ctx context.Context, input func(addr string) inputter, wins []h
 			err = c.Mouse(ctx, n.Key, op.Op, 1, "")
 		case "double_click":
 			err = c.Mouse(ctx, n.Key, op.Op, 2, "")
+		case "open":
+			if err = c.Mouse(ctx, n.Key, "click", 1, ""); err == nil {
+				err = c.Keys(ctx, []string{"Return"})
+			}
 		case "hover", "scroll":
 			err = c.Mouse(ctx, n.Key, op.Op, 0, op.Direction)
 		case "type":
@@ -123,6 +135,11 @@ func desktopSend(ctx context.Context, input func(addr string) inputter, wins []h
 		return "pointer", in.click(n.X, n.Y, 1)
 	case "double_click":
 		return "pointer", in.click(n.X, n.Y, 2)
+	case "open":
+		if err := in.click(n.X, n.Y, 1); err != nil {
+			return "pointer", err
+		}
+		return "pointer", in.keys([]string{"Return"})
 	case "hover":
 		return "pointer", in.move(n.X, n.Y)
 	case "scroll":

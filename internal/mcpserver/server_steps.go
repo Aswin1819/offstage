@@ -23,6 +23,7 @@ type stepsIn struct {
 	Screen           string `json:"screen,omitempty"`
 	Window           string `json:"window,omitempty" jsonschema:"screen desktop: window of the snapshot"`
 	Steps            string `json:"steps" jsonschema:"one step per line; # starts a comment"`
+	Source           string `json:"source,omitempty" jsonschema:"source to read: default the source of the last snapshot; mixed adds OCR text the tree lacks (icon views, terminals)"`
 	TimeoutMs        int    `json:"timeout_ms,omitempty" jsonschema:"ms an expect line waits, default 2000"`
 	ReportPath       string `json:"report_path,omitempty" jsonschema:"write a private offline review to this new .html file"`
 	BeforeCheckpoint string `json:"before_checkpoint,omitempty" jsonschema:"select an owned checkpoint RUN/NAME for the report"`
@@ -38,14 +39,14 @@ const (
 var stepsPoll = 100 * time.Millisecond
 
 func (s *Server) registerSteps(srv *mcp.Server) {
-	tool(s, srv, "steps", `Run native-app steps in one call, by locator instead of ref. One per line: click|double_click|hover LOC, type LOC "text", scroll LOC up|down, key ctrl+s, expect LOC CHECK (retries until timeout_ms). LOC is role=button name="Save" (name~"part" for a substring). Stops at the first failure: a missing or ambiguous LOC fails. The reply starts with "ok (" or "FAILED line N". Set report_path to export a local HTML review.`, s.steps)
+	tool(s, srv, "steps", `Run native-app steps in one call, by locator instead of ref. One per line: click|double_click|open|hover LOC (open = click then Return), type LOC "text", scroll LOC up|down, key ctrl+s, expect LOC CHECK (retries until timeout_ms). LOC is role=button name="Save" (name~"part" for a substring). Stops at the first failure: a missing or ambiguous LOC fails. The reply starts with "ok (" or "FAILED line N". Set report_path to export a local HTML review.`, s.steps)
 }
 
 // step is one parsed line.
 type step struct {
 	n      int // line number in the script, from 1
 	raw    string
-	verb   string // click, double_click, hover, type, scroll, key or expect
+	verb   string // click, double_click, open, hover, type, scroll, key or expect
 	loc    perceive.ExpectLine
 	text   string
 	dir    string
@@ -81,7 +82,7 @@ func parseStep(raw string) (step, error) {
 	st := step{raw: raw, verb: verb}
 	var err error
 	switch verb {
-	case "click", "double_click", "hover":
+	case "click", "double_click", "open", "hover":
 		st.loc, err = perceive.ParseLoc(rest)
 	case "type":
 		i := quotedStart(rest)
@@ -108,7 +109,7 @@ func parseStep(raw string) (step, error) {
 			err = fmt.Errorf("expect needs LOC CHECK")
 		}
 	default:
-		err = fmt.Errorf("unknown step %q (click, double_click, hover, type, scroll, key, expect)", verb)
+		err = fmt.Errorf("unknown step %q (click, double_click, open, hover, type, scroll, key, expect)", verb)
 	}
 	return st, err
 }
@@ -281,13 +282,17 @@ func (s *Server) steps(in stepsIn) (result *mcp.CallToolResult, runErr error) {
 		}
 		defer conn.CL.Close()
 		t = s.tableAt(desktopKey(in.Window))
-		if src, err = perceive.ChooseDesktop(ctx, conn, target, stepsSource(t.SourceName())); err != nil {
+		want := stepsSource(t.SourceName())
+		if in.Source != "" {
+			want = in.Source
+		}
+		if src, err = perceive.ChooseDesktop(ctx, conn, target, want); err != nil {
 			return nil, err
 		}
 	} else {
 		var cl screen.Surface
 		var rec *registry.Screen
-		if cl, src, t, rec, err = s.source(ctx, in.Screen, ""); err != nil {
+		if cl, src, t, rec, err = s.source(ctx, in.Screen, in.Source); err != nil {
 			return nil, err
 		}
 		if want := stepsSource(src.Name()); want != src.Name() {

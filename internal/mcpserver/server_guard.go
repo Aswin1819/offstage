@@ -44,7 +44,7 @@ func (s *Server) guard(c guardCall) error {
 	labels := []string{""}
 	if t := s.guardTable(c); t != nil {
 		switch {
-		case c.Ref != "" && (c.Op == "click" || c.Op == "double_click"):
+		case c.Ref != "" && (c.Op == "click" || c.Op == "double_click" || c.Op == "open"):
 			n, _ := t.Lookup(c.Ref)
 			labels = []string{n.Name}
 		case c.At != nil:
