@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hexadecimil/offstage/internal/agent"
+	"github.com/hexadecimil/offstage/internal/desktop"
 	"github.com/hexadecimil/offstage/internal/hypr"
 	"github.com/hexadecimil/offstage/internal/mcpserver"
 	"github.com/hexadecimil/offstage/internal/proc"
@@ -96,8 +97,12 @@ func runAgent(e *Env) int {
 			}
 		}()
 	}
-	answer, st, err := agent.Run(ctx, cs, task, agent.Options{Screen: *scr, Window: *window, Model: *model, MaxTurns: *turns,
-		BaseURL: base, Key: key, Log: e.Stderr, Ask: ask, Overlay: ov, Memory: mem})
+	o := agent.Options{Screen: *scr, Window: *window, Model: *model, MaxTurns: *turns,
+		BaseURL: base, Key: key, Log: e.Stderr, Ask: ask, Overlay: ov, Memory: mem}
+	if *scr == "desktop" {
+		desktopContext(&o)
+	}
+	answer, st, err := agent.Run(ctx, cs, task, o)
 	fmt.Fprintf(e.Stderr, "turns=%d screenshots=%d input_tokens=%d output_tokens=%d elapsed=%.1fs\n",
 		st.Turns, st.Screenshots, st.InputTokens, st.OutputTokens, st.Elapsed.Seconds())
 	if err != nil {
@@ -176,6 +181,7 @@ func serveTask(e *Env, cs agent.Session, ov *agent.Overlay, task string, o agent
 		return
 	}
 	o.Window, o.Title = win.Address, win.Class+": "+win.Title
+	desktopContext(&o)
 	if o.Memory, err = agent.LoadMemory(memPath); err != nil { // the human may have edited it
 		fail(err)
 		return
@@ -202,6 +208,56 @@ func serveTask(e *Env, cs agent.Session, ov *agent.Overlay, task string, o agent
 	default:
 		fmt.Fprintln(e.Stderr, "answer:", answer)
 	}
+}
+
+// desktopContext gives the agent the human's desktop notes, such as
+// shortcuts, and the open windows with their workspaces.
+func desktopContext(o *agent.Options) {
+	dir, _ := os.UserConfigDir()
+	if b, err := os.ReadFile(filepath.Join(dir, "offstage", "desktop.md")); err == nil { // read each task: the human may edit it
+		o.Notes = string(b)
+	}
+	d, err := openDesktop()
+	if err != nil {
+		return
+	}
+	o.Windows, _, _ = windowList(d)
+	o.Hotkey = func(keys []string) (string, string, error) {
+		before, focus, _ := windowList(d)
+		if err := d.Hotkey(keys); err != nil {
+			return "", "", err
+		}
+		// a launched app needs a moment for its window: wait for a change
+		list, now, err := windowList(d)
+		for end := time.Now().Add(3 * time.Second); err == nil && list == before && now.Address == focus.Address && time.Now().Before(end); {
+			time.Sleep(100 * time.Millisecond)
+			list, now, err = windowList(d)
+		}
+		time.Sleep(300 * time.Millisecond) // the window settles: title, focus
+		list, focus, err = windowList(d)
+		if err != nil {
+			return "", "", err
+		}
+		return focus.Address, fmt.Sprintf("Pressed. Focused window: %s: %s (workspace %s)\nOpen windows:\n%s", focus.Class, focus.Title, focus.Workspace.Name, list), nil
+	}
+}
+
+// windowList lists the desktop windows, one per line, with their workspace,
+// and returns the focused one.
+func windowList(d desktop.Desktop) (string, hypr.Client, error) {
+	wins, err := d.Windows()
+	if err != nil {
+		return "", hypr.Client{}, err
+	}
+	var b strings.Builder
+	var focus hypr.Client
+	for _, w := range wins {
+		fmt.Fprintf(&b, "- %s: %s (workspace %s)\n", w.Class, w.Title, w.Workspace.Name)
+		if w.FocusHistoryID == 0 {
+			focus = w
+		}
+	}
+	return b.String(), focus, nil
 }
 
 // sessionLocked reports whether a screen locker runs. The agent must not

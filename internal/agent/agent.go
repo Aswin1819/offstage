@@ -56,6 +56,23 @@ type Options struct {
 	Overlay  *Overlay          // shows the work on the human's screen; nil shows nothing
 	Memory   *Memory           // earlier tasks; nil starts with none and keeps none
 	Title    string            // names the window in the task message
+	Notes    string            // the human's notes on their desktop, such as shortcuts; added to the system prompt
+	Windows  string            // the open windows; shown with the task
+	// Hotkey presses key combinations on the desktop so that the human's
+	// shortcuts run. It returns the focused window and a summary of the
+	// windows after the keys. nil leaves the model without the hotkey tool.
+	Hotkey func(keys []string) (focus, summary string, err error)
+}
+
+// hotkeyTool is the tool definition that the model gets with Options.Hotkey.
+var hotkeyTool = block{
+	"name":        "hotkey",
+	"description": "Press key combinations on the desktop as the human would, so that the desktop's own shortcuts run: switch workspace, launch an app, move or close a window. Use steps key for keys inside the window. Afterwards you work on the window that has focus.",
+	"input_schema": block{
+		"type":       "object",
+		"properties": block{"keys": block{"type": "array", "items": block{"type": "string"}, "description": "combinations in order, such as alt+shift+3"}},
+		"required":   []string{"keys"},
+	},
 }
 
 // Stats sums a run.
@@ -93,7 +110,16 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	if o.Title != "" {
 		head = "Window: " + o.Title + "\n" + head
 	}
+	if o.Windows != "" {
+		head = "Open windows:\n" + o.Windows + "\n" + head
+	}
+	if o.Notes != "" {
+		sys += "\n\nThe human's notes on this desktop. Prefer these shortcuts to guesses:\n" + o.Notes
+	}
 	msgs := []block{{"role": "user", "content": []block{{"type": "text", "text": head + "\n\nScreen now:\n" + view}}}}
+	if o.Hotkey != nil {
+		tools = append([]block{hotkeyTool}, tools...)
+	}
 	mem, id := o.Memory, 0
 	if mem != nil {
 		tools = append([]block{forgetTool}, tools...)
@@ -148,6 +174,11 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": mem.forget(ids, note, id)})
 					continue
 				}
+				if b["name"] == "hotkey" && o.Hotkey != nil {
+					content, isErr := hotkey(ctx, cs, &o, args)
+					results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": content, "is_error": isErr})
+					continue
+				}
 				content, isErr := call(ctx, cs, o, fmt.Sprint(b["name"]), args)
 				results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": content, "is_error": isErr})
 			}
@@ -175,6 +206,34 @@ func look(ctx context.Context, cs Session, o Options) (string, error) {
 		return "", fmt.Errorf("snapshot: %s", text)
 	}
 	return text, nil
+}
+
+// hotkey presses desktop keys, moves the work to the focused window and
+// returns the windows and the new text view.
+func hotkey(ctx context.Context, cs Session, o *Options, args map[string]any) ([]block, bool) {
+	var keys []string
+	for _, v := range asList(args["keys"]) {
+		keys = append(keys, fmt.Sprint(v))
+	}
+	logCall(o.Log, "hotkey", args)
+	fail := func(err error) ([]block, bool) { return []block{{"type": "text", "text": err.Error()}}, true }
+	if err := o.Overlay.Acquire(ctx); err != nil {
+		return fail(err)
+	}
+	o.Overlay.Say("Pressing " + strings.Join(keys, ", "))
+	focus, summary, err := o.Hotkey(keys)
+	o.Overlay.Release()
+	if err != nil {
+		return fail(err)
+	}
+	if focus != "" && o.Window != "" {
+		o.Window = focus
+	}
+	view, err := look(ctx, cs, *o)
+	if err != nil {
+		view = err.Error()
+	}
+	return []block{{"type": "text", "text": summary + "\nScreen now:\n" + view}}, false
 }
 
 // call runs one tool call of the model. A guard block asks the human; a

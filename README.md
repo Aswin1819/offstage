@@ -438,3 +438,5 @@ On the human's desktop, pass `-screen desktop -window CLASS` (an app class or a 
 `-context FILE` keeps earlier tasks in a file, so that a later task can follow up on them ("reply to him too"). The model prunes the file itself with a `forget` tool, and leaves a note in place of what it drops. You can edit or delete the file between tasks.
 
 `offstage agent -serve` stays running and takes tasks from the overlay. Each task works on the window that had focus, and the memory file defaults to `~/.local/state/offstage/agent-context.json`. The agent refuses tasks while a screen locker runs. Do not run it as a systemd unit named `offstage-*`: offstage stops such units when no screen owns them.
+
+On the desktop, the agent gets the open windows with each task. Write your shortcuts and habits in `~/.config/offstage/desktop.md`; the agent reads the file at each task. Its `hotkey` tool presses keys on a uinput keyboard named `offstage-hotkey`, so Hyprland runs your own shortcuts. The keyboard gets an empty `kb_options`, so `alt` means Alt even when your layout swaps keys. It needs write access to `/dev/uinput`.

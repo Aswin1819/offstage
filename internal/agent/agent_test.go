@@ -117,3 +117,20 @@ func TestRunGuardAsks(t *testing.T) {
 		}
 	}
 }
+
+func TestRunShowsDesktopNotesAndWindows(t *testing.T) {
+	var calls []toolIn
+	var bodies []map[string]any
+	api := fakeModel(t, &bodies)
+	_, _, err := Run(context.Background(), fakeTools(t, false, &calls), "move code to workspace 2",
+		Options{Screen: "hc-x", Model: "sonnet", MaxTurns: 5, BaseURL: api.URL, Key: "k", Log: io.Discard,
+			Notes: "Alt+Shift+N moves the window to workspace N.", Windows: "- code: main.go (workspace 1)\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys, _ := json.Marshal(bodies[0]["system"])
+	msgs, _ := json.Marshal(bodies[0]["messages"])
+	if !strings.Contains(string(sys), "Alt+Shift+N moves") || !strings.Contains(string(msgs), `Open windows:\n- code: main.go (workspace 1)`) {
+		t.Fatalf("system %s\nmessages %s", sys, msgs)
+	}
+}
