@@ -46,6 +46,7 @@ const TEAL: (f64, f64, f64) = (0.18, 0.83, 0.75);
 const WHITE: (f64, f64, f64) = (1.0, 1.0, 1.0);
 const DARK: (f64, f64, f64) = (0.07, 0.08, 0.1);
 const AMBER: (f64, f64, f64) = (1.0, 0.75, 0.2);
+const VIOLET: (f64, f64, f64) = (0.58, 0.47, 1.0);
 const RED: (f64, f64, f64) = (0.9, 0.35, 0.35);
 const CARD: (f64, f64) = (380.0, 130.0);
 const PILL: (f64, f64) = (84.0, 30.0);
@@ -56,6 +57,8 @@ const BOX_BOTTOM: f64 = 200.0;
 const GLIDE: f64 = 0.7;
 const TRAIL: f64 = 0.8;
 const RING: f64 = 1.0;
+const POP: f64 = 0.45; // the agent and the bubble pop in
+const FADE: f64 = 0.35; // and fade out
 static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 enum Event {
@@ -66,6 +69,19 @@ enum Event {
     Level(f32),
 }
 
+/// Spark is a glowing particle: the cursor sheds them as it moves, and a
+/// click bursts them.
+struct Spark {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    born: Instant,
+    life: f64,
+    size: f64,
+    hue: f64, // 0 teal .. 1 violet
+}
+
 #[derive(Default)]
 struct State {
     pos: (f64, f64),
@@ -73,7 +89,14 @@ struct State {
     to: (f64, f64),
     moved: Option<Instant>,
     trail: Vec<(f64, f64, Instant)>,
-    rings: Vec<(f64, f64, Instant)>,
+    rings: Vec<(f64, f64, Instant, bool)>, // bool: its sparks burst already
+    sparks: Vec<Spark>,
+    seed: u64,
+    bubble_at: Option<(f64, f64)>, // the bubble follows the cursor softly
+    shown_at: Option<Instant>,
+    hidden_at: Option<Instant>,
+    last_frame: Option<Instant>,
+    blank: bool, // the last frame drew nothing
     bubble: String,
     ask: Option<(String, usize)>,
     clients: Vec<Option<UnixStream>>,
@@ -107,6 +130,35 @@ impl State {
     /// voice_epoch is a fixed time for animations that loop.
     fn voice_epoch(&self) -> Instant {
         *EPOCH.get_or_init(Instant::now)
+    }
+    /// rand returns a number in 0..1 (xorshift; looks are all it needs).
+    fn rand(&mut self) -> f64 {
+        if self.seed == 0 {
+            self.seed = 0x9e37_79b9_7f4a_7c15;
+        }
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn spark(&mut self, x: f64, y: f64, speed: f64, life: f64, size: f64) {
+        let a = self.rand() * 2.0 * PI;
+        let v = speed * (0.4 + 0.6 * self.rand());
+        let (life, size, hue) = (life * (0.6 + 0.4 * self.rand()), size * (0.6 + 0.6 * self.rand()), self.rand());
+        self.sparks.push(Spark { x, y, vx: v * a.cos(), vy: v * a.sin(), born: Instant::now(), life, size, hue });
+    }
+    /// visible is how much of the agent shows: 0 hidden, 1 shown, between
+    /// while it pops in or fades out.
+    fn visible(&self, now: Instant) -> f64 {
+        if self.shown {
+            self.shown_at.map_or(1.0, |t| (now.duration_since(t).as_secs_f64() / POP).min(1.0))
+        } else {
+            self.hidden_at.map_or(0.0, |t| (1.0 - now.duration_since(t).as_secs_f64() / FADE).max(0.0))
+        }
+    }
+    /// animating is true while anything on the overlay moves or shows.
+    fn animating(&self, now: Instant) -> bool {
+        self.visible(now) > 0.0 || self.voice.auto || !self.rings.is_empty() || !self.sparks.is_empty() || !self.trail.is_empty() || self.ask.is_some()
     }
     fn send(&mut self, client: usize, line: &str) {
         if let Some(Some(s)) = self.clients.get_mut(client) {
@@ -173,8 +225,12 @@ fn build(app: &gtk4::Application) {
     let css = gtk4::CssProvider::new();
     css.load_from_string(
         "window { background: transparent; }
+         @keyframes breathe {
+           from { border-color: rgb(46,212,191); box-shadow: 0 0 14px 1px rgba(46,212,191,0.45); }
+           to { border-color: rgb(148,120,255); box-shadow: 0 0 26px 3px rgba(148,120,255,0.5); } }
          entry.voice { background: rgba(18,20,26,0.95); color: white; font-size: 16px;
-           border: 2px solid rgb(46,212,191); border-radius: 12px; padding: 0 14px; }",
+           border: 2px solid rgb(46,212,191); border-radius: 14px; padding: 0 16px;
+           animation: breathe 1.8s ease-in-out infinite alternate; }",
     );
     gtk4::style_context_add_provider_for_display(
         &gdk::Display::default().expect("display"),
@@ -190,6 +246,20 @@ fn build(app: &gtk4::Application) {
             let mut s = state.borrow_mut();
             s.size = (w as f64, h as f64);
             draw(cr, &s);
+        });
+    }
+    {
+        // draw in step with the display, and not at all while nothing shows
+        let state = state.clone();
+        area.add_tick_callback(move |area, _| {
+            let mut s = state.borrow_mut();
+            let now = Instant::now();
+            frame(&mut s, now);
+            if s.animating(now) || !s.blank {
+                s.blank = !s.animating(now);
+                area.queue_draw();
+            }
+            glib::ControlFlow::Continue
         });
     }
     let press = gtk4::GestureClick::new();
@@ -268,6 +338,7 @@ fn build(app: &gtk4::Application) {
         return;
     }
     let mut last = Instant::now();
+    let started = Instant::now();
     let app = app.clone();
     glib::timeout_add_local(Duration::from_millis(16), move || {
         let mut s = state.borrow_mut();
@@ -277,7 +348,9 @@ fn build(app: &gtk4::Application) {
             let m = win.surface().zip(gdk::Display::default()).and_then(|(surface, d)| d.monitor_at_surface(&surface));
             s.origin = m.map(|m| (m.geometry().x() as f64, m.geometry().y() as f64));
         }
-        while let Ok(ev) = rx.try_recv() {
+        // points are global: wait up to a second for the monitor before reading them
+        while s.origin.is_some() || started.elapsed() > Duration::from_secs(1) {
+            let Ok(ev) = rx.try_recv() else { break };
             last = Instant::now();
             match ev {
                 Event::Client(c) => s.clients.push(Some(c)),
@@ -329,7 +402,7 @@ fn build(app: &gtk4::Application) {
                     if let Some((x, y)) = point(&m["click"]) {
                         // ring when the cursor arrives
                         let at = s.moved.map_or(Instant::now(), |t| t + Duration::from_secs_f64(GLIDE)).max(Instant::now());
-                        s.rings.push((x, y, at));
+                        s.rings.push((x, y, at, false));
                     }
                     if let Some(t) = m["say"].as_str() {
                         say(&mut s, t);
@@ -355,6 +428,11 @@ fn build(app: &gtk4::Application) {
         let shown = s.show_agent(Instant::now());
         if shown != s.shown {
             s.shown = shown;
+            if shown {
+                s.shown_at = Some(Instant::now());
+            } else {
+                s.hidden_at = Some(Instant::now());
+            }
             region = true;
         }
         if s.size != s.region_size {
@@ -362,19 +440,6 @@ fn build(app: &gtk4::Application) {
             region = true; // the first draw gives the size: place the pill's input
         }
         let now = Instant::now();
-        if let Some(t) = s.moved {
-            let k = (now.duration_since(t).as_secs_f64() / GLIDE).min(1.0);
-            // ease in and out, on a gentle curve to the side
-            let k = if k < 0.5 { 4.0 * k * k * k } else { 1.0 - (-2.0 * k + 2.0).powi(3) / 2.0 };
-            let (a, b) = (s.from, s.to);
-            let c = ((a.0 + b.0) / 2.0 - (b.1 - a.1) * 0.2, (a.1 + b.1) / 2.0 + (b.0 - a.0) * 0.2);
-            let q = |p0: f64, p1: f64, p2: f64| (1.0 - k) * (1.0 - k) * p0 + 2.0 * (1.0 - k) * k * p1 + k * k * p2;
-            s.pos = (q(a.0, c.0, b.0), q(a.1, c.1, b.1));
-        }
-        let pos = s.pos;
-        s.trail.push((pos.0, pos.1, now));
-        s.trail.retain(|p| now.duration_since(p.2).as_secs_f64() < TRAIL);
-        s.rings.retain(|r| now.saturating_duration_since(r.2).as_secs_f64() < RING + 0.2);
         if s.ask.is_none() && s.listeners.is_empty() && now.duration_since(last) > IDLE {
             app.quit();
         }
@@ -382,9 +447,62 @@ fn build(app: &gtk4::Application) {
         if region {
             input_region(&win, &state.borrow());
         }
-        area.queue_draw();
         glib::ControlFlow::Continue
     });
+}
+
+/// frame moves the animations on to now. It runs once per display frame.
+fn frame(s: &mut State, now: Instant) {
+    let dt = s.last_frame.map_or(0.0, |t| now.duration_since(t).as_secs_f64()).min(0.1);
+    s.last_frame = Some(now);
+    let mut moving = false;
+    if let Some(t) = s.moved {
+        let k = (now.duration_since(t).as_secs_f64() / GLIDE).min(1.0);
+        moving = k < 1.0;
+        // ease in and out, on a gentle curve to the side
+        let k = if k < 0.5 { 4.0 * k * k * k } else { 1.0 - (-2.0 * k + 2.0).powi(3) / 2.0 };
+        let (a, b) = (s.from, s.to);
+        let c = ((a.0 + b.0) / 2.0 - (b.1 - a.1) * 0.2, (a.1 + b.1) / 2.0 + (b.0 - a.0) * 0.2);
+        let q = |p0: f64, p1: f64, p2: f64| (1.0 - k) * (1.0 - k) * p0 + 2.0 * (1.0 - k) * k * p1 + k * k * p2;
+        s.pos = (q(a.0, c.0, b.0), q(a.1, c.1, b.1));
+    }
+    let (x, y) = s.pos;
+    let calm = gtk4::Settings::default().is_some_and(|g| !g.is_gtk_enable_animations());
+    if moving && s.shown {
+        s.trail.push((x, y, now));
+        if !calm {
+            for _ in 0..2 {
+                s.spark(x, y, 40.0, 0.7, 2.6);
+            }
+        }
+    }
+    s.trail.retain(|p| now.duration_since(p.2).as_secs_f64() < TRAIL);
+    // a click bursts into sparks when the cursor arrives
+    let mut bursts = vec![];
+    for r in s.rings.iter_mut() {
+        if !r.3 && now >= r.2 {
+            r.3 = true;
+            bursts.push((r.0, r.1));
+        }
+    }
+    for (bx, by) in bursts {
+        for _ in 0..if calm { 0 } else { 22 } {
+            s.spark(bx, by, 190.0, 0.9, 3.2);
+        }
+    }
+    s.rings.retain(|r| now.saturating_duration_since(r.2).as_secs_f64() < RING + 0.2);
+    for p in s.sparks.iter_mut() {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        let drag = (-3.2 * dt).exp(); // sparks slow down and drift up a little
+        p.vx *= drag;
+        p.vy = p.vy * drag - 18.0 * dt;
+    }
+    s.sparks.retain(|p| now.duration_since(p.born).as_secs_f64() < p.life);
+    // the bubble follows the cursor with a soft lag
+    let target = (x + 26.0, y + 20.0);
+    let k = 1.0 - (-9.0 * dt).exp();
+    s.bubble_at = Some(s.bubble_at.map_or(target, |b| (b.0 + (target.0 - b.0) * k, b.1 + (target.1 - b.1) * k)));
 }
 
 /// apply carries out the effects of a voice step.
@@ -530,99 +648,195 @@ fn wrap(cr: &Context, text: &str, max: f64) -> Vec<String> {
     lines
 }
 
+/// mix blends teal into violet: k 0 is teal, 1 is violet.
+fn mix(k: f64) -> (f64, f64, f64) {
+    let k = k.clamp(0.0, 1.0);
+    (TEAL.0 + (VIOLET.0 - TEAL.0) * k, TEAL.1 + (VIOLET.1 - TEAL.1) * k, TEAL.2 + (VIOLET.2 - TEAL.2) * k)
+}
+
+/// back eases out past 1 and settles: a soft pop.
+fn back(k: f64) -> f64 {
+    let (c1, k) = (1.6, k.clamp(0.0, 1.0) - 1.0);
+    1.0 + (c1 + 1.0) * k * k * k + c1 * k * k
+}
+
+/// glow fills a soft disc that fades from its centre.
+fn glow(cr: &Context, x: f64, y: f64, r: f64, (cr_, cg, cb): (f64, f64, f64), a: f64) {
+    let g = cairo::RadialGradient::new(x, y, 0.0, x, y, r);
+    g.add_color_stop_rgba(0.0, cr_, cg, cb, a);
+    g.add_color_stop_rgba(0.45, cr_, cg, cb, a * 0.35);
+    g.add_color_stop_rgba(1.0, cr_, cg, cb, 0.0);
+    let _ = cr.set_source(&g);
+    cr.arc(x, y, r, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+}
+
 fn draw(cr: &Context, s: &State) {
     let now = Instant::now();
+    let t = now.duration_since(s.voice_epoch()).as_secs_f64();
     cr.set_operator(cairo::Operator::Clear);
     let _ = cr.paint();
     cr.set_operator(cairo::Operator::Over);
     cr.set_line_cap(cairo::LineCap::Round);
-    for p in s.trail.windows(2) {
-        let fade = 1.0 - now.duration_since(p[1].2).as_secs_f64() / TRAIL;
-        rgba(cr, TEAL, 0.55 * fade);
-        cr.set_line_width(1.0 + 6.0 * fade);
-        cr.move_to(p[0].0, p[0].1);
-        cr.line_to(p[1].0, p[1].1);
-        let _ = cr.stroke();
+    let vis = s.visible(now);
+    // the comet tail: soft dots that shrink and fade
+    let n = s.trail.len();
+    for (i, p) in s.trail.iter().enumerate() {
+        let fade = 1.0 - now.duration_since(p.2).as_secs_f64() / TRAIL;
+        let k = i as f64 / n.max(1) as f64;
+        glow(cr, p.0, p.1, 4.0 + 10.0 * fade, mix(0.3 + 0.7 * (1.0 - k)), 0.22 * fade * vis);
     }
-    for &(x, y, t) in &s.rings {
-        // two ripples, the second a little later
-        for delay in [0.0, 0.18] {
-            let a = (now.saturating_duration_since(t).as_secs_f64() - delay) / RING;
-            if !(0.0..1.0).contains(&a) || now < t {
+    for p in &s.sparks {
+        let a = 1.0 - now.duration_since(p.born).as_secs_f64() / p.life;
+        let twinkle = 0.7 + 0.3 * (t * 13.0 + p.hue * 40.0).sin();
+        glow(cr, p.x, p.y, p.size * 3.0, mix(p.hue), 0.5 * a * twinkle);
+        rgba(cr, WHITE, 0.9 * a * twinkle);
+        cr.arc(p.x, p.y, p.size * 0.45 * a + 0.3, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
+    for &(x, y, at, _) in &s.rings {
+        // two ripples, the second a little later; the colour drifts to violet
+        for (j, delay) in [0.0, 0.16].into_iter().enumerate() {
+            let a = (now.saturating_duration_since(at).as_secs_f64() - delay) / RING;
+            if !(0.0..1.0).contains(&a) || now < at {
                 continue;
             }
-            let e = 1.0 - (1.0 - a).powi(2);
-            rgba(cr, TEAL, 0.9 * (1.0 - a));
-            cr.set_line_width(3.0 * (1.0 - a) + 1.0);
-            cr.arc(x, y, 8.0 + 38.0 * e, 0.0, 2.0 * PI);
+            let e = 1.0 - (1.0 - a).powi(3);
+            rgba(cr, mix(a + 0.3 * j as f64), 0.85 * (1.0 - a));
+            cr.set_line_width(3.5 * (1.0 - a) + 0.8);
+            cr.arc(x, y, 6.0 + 44.0 * e, 0.0, 2.0 * PI);
             let _ = cr.stroke();
         }
-    }
-    draw_levels(cr, s);
-    if !s.shown {
-        return draw_card(cr, s);
-    }
-    let (x, y) = s.pos;
-    // the halo breathes while the agent waits
-    let breath = (now.duration_since(s.voice_epoch()).as_secs_f64() * 2.0 * PI / 1.6).sin();
-    rgba(cr, TEAL, 0.18 + 0.08 * breath);
-    cr.arc(x, y, 17.0 + 4.0 * breath, 0.0, 2.0 * PI);
-    let _ = cr.fill();
-    rgba(cr, TEAL, 1.0);
-    cr.arc(x, y, 7.0, 0.0, 2.0 * PI);
-    let _ = cr.fill_preserve();
-    rgba(cr, WHITE, 1.0);
-    cr.set_line_width(2.0);
-    let _ = cr.stroke();
-
-    cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Normal);
-    cr.set_font_size(15.0);
-    if !s.bubble.is_empty() {
-        // new words fade in and rise into place
-        let f = s.bubble_since.map_or(1.0, |t| (now.duration_since(t).as_secs_f64() / 0.3).min(1.0));
-        let rise = 8.0 * (1.0 - f);
-        let lines = wrap(cr, &s.bubble, 340.0);
-        let bw = lines.iter().map(|l| advance(cr, l)).fold(0.0, f64::max) + 28.0;
-        let bh = 22.0 * lines.len() as f64 + 18.0;
-        let bx = (x + 24.0).min(s.size.0 - bw - 10.0).max(10.0);
-        let by = (y + 18.0).min(s.size.1 - bh - 10.0).max(10.0) + rise;
-        rgba(cr, DARK, 0.92 * f);
-        rounded(cr, bx, by, bw, bh, 12.0);
-        let _ = cr.fill_preserve();
-        rgba(cr, TEAL, 0.9 * f);
-        cr.set_line_width(1.5);
-        let _ = cr.stroke();
-        rgba(cr, WHITE, f);
-        for (i, l) in lines.iter().enumerate() {
-            cr.move_to(bx + 14.0, by + 26.0 + 22.0 * i as f64);
-            let _ = cr.show_text(l);
+        let flash = 1.0 - now.saturating_duration_since(at).as_secs_f64() / 0.25;
+        if flash > 0.0 && now >= at {
+            glow(cr, x, y, 30.0, WHITE, 0.55 * flash);
         }
     }
-
-    let (px, py, pw, ph) = s.pill();
-    rgba(cr, RED, 0.95);
-    rounded(cr, px, py, pw, ph, ph / 2.0);
-    let _ = cr.fill();
-    rgba(cr, DARK, 1.0);
-    cr.move_to(px + (pw - advance(cr, "Stop")) / 2.0, py + 20.0);
-    let _ = cr.show_text("Stop");
+    draw_levels(cr, s, t);
+    if vis > 0.0 {
+        draw_agent(cr, s, now, t, vis);
+    }
     draw_card(cr, s);
 }
 
+/// draw_agent draws the cursor orb, its bubble and the Stop pill.
+fn draw_agent(cr: &Context, s: &State, now: Instant, t: f64, vis: f64) {
+    let moving = s.moved.is_some_and(|m| now.duration_since(m).as_secs_f64() < GLIDE);
+    let since_stop = s.moved.map_or(9.0, |m| now.duration_since(m).as_secs_f64() - GLIDE);
+    // the orb floats a little while it rests, and pops when it lands
+    let bob = if moving { 0.0 } else { 2.0 * (t * 1.6).sin() };
+    let land = if (0.0..0.35).contains(&since_stop) { (since_stop / 0.35 * PI).sin() * 0.3 } else { 0.0 };
+    let scale = if s.shown { back(s.shown_at.map_or(1.0, |a| now.duration_since(a).as_secs_f64() / POP)) } else { vis } + land;
+    let (x, y) = (s.pos.0, s.pos.1 + bob);
+    let hue = 0.5 + 0.5 * (t * 0.7).sin();
+    let breath = (t * 2.0 * PI / 1.8).sin();
+    glow(cr, x, y, (30.0 + 5.0 * breath) * scale, mix(hue), 0.45 * vis);
+    // the core: a bright sphere with a highlight
+    let r = 7.5 * scale;
+    let g = cairo::RadialGradient::new(x - r * 0.35, y - r * 0.35, 0.5, x, y, r);
+    let (c1, c2) = (mix(hue * 0.5), mix(1.0 - hue * 0.5));
+    g.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, vis);
+    g.add_color_stop_rgba(0.35, c1.0, c1.1, c1.2, vis);
+    g.add_color_stop_rgba(1.0, c2.0, c2.1, c2.2, vis);
+    let _ = cr.set_source(&g);
+    cr.arc(x, y, r.max(0.1), 0.0, 2.0 * PI);
+    let _ = cr.fill_preserve();
+    rgba(cr, WHITE, 0.85 * vis);
+    cr.set_line_width(1.5);
+    let _ = cr.stroke();
+    // orbiting motes: quick while the agent works, slow while it waits
+    let (speed, alpha) = if s.busy && !moving { (2.4, 0.95) } else { (0.6, 0.45) };
+    for i in 0..3 {
+        let base = t * speed + i as f64 * 2.0 * PI / 3.0;
+        for tail in 0..6 {
+            let a = base - tail as f64 * 0.09;
+            let (ox, oy) = (x + 17.0 * scale * a.cos(), y + 17.0 * scale * a.sin() * 0.85);
+            let f = 1.0 - tail as f64 / 6.0;
+            rgba(cr, mix(i as f64 / 2.0), alpha * f * vis);
+            cr.arc(ox, oy, 2.2 * f + 0.4, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+    }
+    draw_bubble(cr, s, now, vis);
+    let (px, py, pw, ph) = s.pill();
+    let pulse = if s.busy { 0.5 + 0.5 * (t * 3.0).sin() } else { 0.0 };
+    glow(cr, px + pw / 2.0, py + ph / 2.0, pw * 0.75, RED, 0.25 * pulse * vis);
+    rgba(cr, RED, 0.95 * vis);
+    rounded(cr, px, py, pw, ph, ph / 2.0);
+    let _ = cr.fill();
+    cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
+    cr.set_font_size(14.0);
+    rgba(cr, DARK, vis);
+    cr.move_to(px + (pw - advance(cr, "Stop")) / 2.0, py + 20.0);
+    let _ = cr.show_text("Stop");
+}
+
+/// draw_bubble pops the agent's words in next to the cursor and types them
+/// out.
+fn draw_bubble(cr: &Context, s: &State, now: Instant, vis: f64) {
+    if s.bubble.is_empty() {
+        return;
+    }
+    cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Normal);
+    cr.set_font_size(15.0);
+    let age = s.bubble_since.map_or(9.0, |t| now.duration_since(t).as_secs_f64());
+    let pop = back(age / POP);
+    let f = (age / 0.2).min(1.0) * vis;
+    let lines = wrap(cr, &s.bubble, 340.0);
+    let bw = lines.iter().map(|l| advance(cr, l)).fold(0.0, f64::max) + 28.0;
+    let bh = 22.0 * lines.len() as f64 + 18.0;
+    let (ax, ay) = s.bubble_at.unwrap_or((s.pos.0 + 26.0, s.pos.1 + 20.0));
+    let bx = ax.min(s.size.0 - bw - 10.0).max(10.0);
+    let by = ay.min(s.size.1 - bh - 10.0).max(10.0);
+    let _ = cr.save();
+    // grow from the corner nearest the cursor
+    cr.translate(bx, by);
+    cr.scale(0.85 + 0.15 * pop, 0.85 + 0.15 * pop);
+    for (i, a) in [(3.0, 0.10), (6.0, 0.06), (10.0, 0.03)] {
+        rgba(cr, (0.0, 0.0, 0.0), a * f);
+        rounded(cr, -i * 0.3, 4.0 - i * 0.3, bw + i * 0.6, bh + i * 0.6, 12.0 + i * 0.3);
+        let _ = cr.fill();
+    }
+    rgba(cr, DARK, 0.93 * f);
+    rounded(cr, 0.0, 0.0, bw, bh, 12.0);
+    let _ = cr.fill_preserve();
+    let edge = cairo::LinearGradient::new(0.0, 0.0, bw, bh);
+    edge.add_color_stop_rgba(0.0, TEAL.0, TEAL.1, TEAL.2, 0.95 * f);
+    edge.add_color_stop_rgba(1.0, VIOLET.0, VIOLET.1, VIOLET.2, 0.95 * f);
+    let _ = cr.set_source(&edge);
+    cr.set_line_width(1.5);
+    let _ = cr.stroke();
+    // type the words out, about 90 characters a second
+    let mut left = (age * 90.0) as usize;
+    rgba(cr, WHITE, f);
+    for (i, l) in lines.iter().enumerate() {
+        let shown: String = l.chars().take(left).collect();
+        left = left.saturating_sub(l.chars().count() + 1);
+        cr.move_to(14.0, 26.0 + 22.0 * i as f64);
+        let _ = cr.show_text(&shown);
+    }
+    let _ = cr.restore();
+}
+
 /// draw_levels shows the microphone level above the text box in auto mode,
-/// so that the human sees that the overlay hears them.
-fn draw_levels(cr: &Context, s: &State) {
+/// so that the human sees that the overlay hears them: a mirrored wave that
+/// shifts from teal to violet.
+fn draw_levels(cr: &Context, s: &State, t: f64) {
     if !s.voice.auto {
         return;
     }
     let (bx, by, bw, _) = s.text_box();
     let n = s.voice.levels.len();
     let step = bw / 40.0;
+    let mid = by - 28.0;
     for (i, l) in s.voice.levels.iter().enumerate() {
-        let h = 4.0 + 26.0 * *l as f64;
+        let shimmer = 0.5 + 0.5 * (t * 3.0 + i as f64 * 0.4).sin();
+        let h = 3.0 + 22.0 * *l as f64 + 2.0 * shimmer;
         let x = bx + bw - (n - i) as f64 * step;
-        rgba(cr, TEAL, 0.4 + 0.6 * *l as f64);
-        rounded(cr, x, by - 10.0 - h, step * 0.6, h, step * 0.3);
+        let c = mix(i as f64 / 40.0);
+        glow(cr, x + step * 0.3, mid, h * 0.9, c, 0.12 + 0.2 * *l as f64);
+        rgba(cr, c, 0.55 + 0.45 * *l as f64);
+        rounded(cr, x, mid - h / 2.0, step * 0.55, h, step * 0.27);
         let _ = cr.fill();
     }
 }
