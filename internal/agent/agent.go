@@ -23,7 +23,7 @@ import (
 var Tools = []string{"snapshot", "steps", "click", "screenshot"}
 
 // hidden are the tool arguments that the agent sets itself or never uses.
-var hidden = []string{"screen", "ack", "report_path", "before_checkpoint", "after_checkpoint"}
+var hidden = []string{"screen", "window", "ack", "report_path", "before_checkpoint", "after_checkpoint"}
 
 // models maps a short name to a model id and its thinking settings.
 var models = map[string]struct {
@@ -46,12 +46,14 @@ When the task is done, reply with a short plain answer and no tool call.`
 // Options configure one run.
 type Options struct {
 	Screen   string            // agent screen name, or "desktop"
+	Window   string            // with desktop: the address of the one window to work on
 	Model    string            // haiku, sonnet, opus or a model id
 	MaxTurns int               // model calls
 	BaseURL  string            // Messages API base URL
 	Key      string            // sent as x-api-key
 	Log      io.Writer         // progress lines
 	Ask      func(string) bool // asks the human to allow a blocked action; nil denies
+	Overlay  *Overlay          // shows the work on the human's screen; nil shows nothing
 }
 
 // Stats sums a run.
@@ -81,7 +83,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	if err != nil {
 		return "", st, err
 	}
-	view, err := look(ctx, cs, o.Screen)
+	view, err := look(ctx, cs, o)
 	if err != nil {
 		return "", st, err
 	}
@@ -101,6 +103,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 			switch b["type"] {
 			case "text":
 				answer = append(answer, fmt.Sprint(b["text"]))
+				o.Overlay.Say(fmt.Sprint(b["text"]))
 			case "tool_use":
 				args, _ := b["input"].(map[string]any)
 				if b["name"] == "screenshot" {
@@ -111,7 +114,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 			}
 		}
 		if len(results) == 0 {
-			return strings.TrimSpace(strings.Join(answer, "\n")), st, nil
+			return strings.TrimSpace(strings.Join(answer, "\n")), st, nil // the bubble keeps the answer
 		}
 		msgs = append(msgs, block{"role": "user", "content": results})
 	}
@@ -119,8 +122,12 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 }
 
 // look returns the mixed text view of the screen.
-func look(ctx context.Context, cs Session, screen string) (string, error) {
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "snapshot", Arguments: map[string]any{"screen": screen, "source": "mixed"}})
+func look(ctx context.Context, cs Session, o Options) (string, error) {
+	args := map[string]any{"screen": o.Screen, "source": "mixed"}
+	if o.Window != "" {
+		args["window"] = o.Window
+	}
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "snapshot", Arguments: args})
 	if err != nil {
 		return "", err
 	}
@@ -138,10 +145,23 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 		args = map[string]any{}
 	}
 	args["screen"] = o.Screen
+	if o.Window != "" {
+		args["window"] = o.Window
+	}
 	if (name == "steps" || name == "snapshot") && args["source"] == nil {
 		args["source"] = "mixed"
 	}
 	logCall(o.Log, name, args)
+	switch name {
+	case "click":
+		x, _ := args["x"].(float64)
+		y, _ := args["y"].(float64)
+		o.Overlay.Click(x, y)
+	case "steps":
+		o.Overlay.Say(strings.ReplaceAll(strings.TrimSpace(fmt.Sprint(args["steps"])), "\n", "  ·  "))
+	case "screenshot":
+		o.Overlay.Say("Looking at the screen")
+	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err == nil && res.IsError && strings.Contains(resultText(res), "ack_required") {
 		q := fmt.Sprintf("%s %v\n%s", name, args, resultText(res))
@@ -168,7 +188,7 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 		fmt.Fprintln(o.Log, "  "+firstLine(resultText(res)))
 	}
 	if name == "steps" {
-		if view, err := look(ctx, cs, o.Screen); err == nil {
+		if view, err := look(ctx, cs, o); err == nil {
 			out = append(out, block{"type": "text", "text": "Screen now:\n" + view})
 		}
 	}

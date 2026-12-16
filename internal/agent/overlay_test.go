@@ -1,0 +1,59 @@
+package agent
+
+import (
+	"bufio"
+	"net"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestOverlayProtocol(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ov.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	lines := make(chan string, 8)
+	var conn net.Conn
+	accepted := make(chan struct{})
+	go func() {
+		conn, _ = ln.Accept()
+		close(accepted)
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			lines <- sc.Text()
+			if sc.Text() == `{"ask":"Delete?"}` {
+				conn.Write([]byte("{\"answer\":\"yes\"}\n"))
+			}
+		}
+	}()
+	ov, err := DialOverlay(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ov.Close()
+	<-accepted
+	ov.Click(10, 20)
+	ov.Say("hi")
+	for _, want := range []string{`{"cursor":[10,20]}`, `{"click":[10,20]}`, `{"say":"hi"}`} {
+		if got := <-lines; got != want {
+			t.Fatalf("line %q, want %q", got, want)
+		}
+	}
+	if !ov.Ask("Delete?") {
+		t.Fatal("Ask = false, want the overlay's yes")
+	}
+	conn.Write([]byte("{\"stop\":true}\n"))
+	select {
+	case <-ov.Stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not close Stopped")
+	}
+	if ov.Ask("again?") {
+		t.Fatal("Ask after Stop = true")
+	}
+	var none *Overlay
+	none.Say("nothing") // a nil overlay does nothing
+}
