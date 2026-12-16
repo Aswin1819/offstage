@@ -16,6 +16,9 @@
 //!                      sends {"task":"text"} (see voice.rs)
 //!   {"busy":bool}      with a listener: a task runs; the agent cursor,
 //!                      bubble and Stop pill hide 10 s after it ends
+//!   {"acquire":true}   ask to act on the screen; the reply {"granted":true}
+//!                      comes when the text box does not hold the keyboard
+//!   {"release":true}   the action is done
 //! A press on the Stop pill sends {"stop":true} to every client.
 //! The overlay exits after 120 s with no message, no open card and no
 //! listener.
@@ -35,7 +38,7 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use serde_json::Value;
-use voice::{Action, Gesture};
+use voice::{Effect, Voice};
 
 mod voice;
 
@@ -49,23 +52,18 @@ const PILL: (f64, f64) = (84.0, 30.0);
 const IDLE: Duration = Duration::from_secs(120);
 const BOX: (f64, f64) = (560.0, 48.0);
 const BOX_BOTTOM: f64 = 200.0;
-/// Text that stays this long without a change is what Wispr typed.
-const SETTLE: Duration = Duration::from_millis(800);
-/// How long to wait for Wispr to type the text.
-const TRANSCRIBE: Duration = Duration::from_secs(10);
+/// The agent cursor takes this long to glide to a point.
+const GLIDE: f64 = 0.7;
+const TRAIL: f64 = 0.8;
+const RING: f64 = 1.0;
+static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 enum Event {
     Client(UnixStream),
     Message(Value, usize),
     Gone(usize),
     Key(bool),
-}
-
-/// Wait is the time after listening ends, while Wispr transcribes.
-#[derive(Clone, Copy)]
-struct Wait {
-    since: Instant,
-    discard: bool,
+    Level(f32),
 }
 
 #[derive(Default)]
@@ -85,8 +83,9 @@ struct State {
     listeners: HashSet<usize>,
     busy: bool,
     shown_until: Option<Instant>, // with a listener and no task: show the agent until then
-    gesture: Option<Gesture>,     // Some while the text box is open
-    wait: Option<Wait>,
+    voice: Voice,
+    mic: Option<std::process::Child>,
+    bubble_since: Option<Instant>,
     shown: bool,
 }
 
@@ -104,6 +103,10 @@ impl State {
     /// cursor, bubble and pill then stay off the screen.
     fn show_agent(&self, now: Instant) -> bool {
         self.listeners.is_empty() || self.busy || self.shown_until.is_some_and(|t| now < t)
+    }
+    /// voice_epoch is a fixed time for animations that loop.
+    fn voice_epoch(&self) -> Instant {
+        *EPOCH.get_or_init(Instant::now)
     }
     fn send(&mut self, client: usize, line: &str) {
         if let Some(Some(s)) = self.clients.get_mut(client) {
@@ -280,15 +283,17 @@ fn build(app: &gtk4::Application) {
                 Event::Client(c) => s.clients.push(Some(c)),
                 Event::Gone(id) => {
                     s.listeners.remove(&id);
+                    s.voice.release(id);
                 }
                 Event::Key(down) => {
-                    if s.listeners.is_empty() || (down && s.gesture.is_none() && voice::locked()) {
+                    if s.listeners.is_empty() || (down && !s.voice.active() && voice::locked()) {
                         continue; // never talk to the agent from the lock screen
                     }
-                    let (g, a) = s.gesture.unwrap_or(Gesture::Idle).key(down, Instant::now());
-                    voice_action(&mut s, g, a, &entry, &win, ptt.as_mut());
+                    let fx = s.voice.key(down, Instant::now());
+                    apply(&mut s, fx, &entry, &win, ptt.as_mut(), &key_tx);
                     region = true;
                 }
+                Event::Level(rms) => s.voice.level(rms, Instant::now()),
                 Event::Message(m, id) => {
                     if m["listen"].as_bool() == Some(true) && s.listeners.insert(id) && ptt.is_none() {
                         match voice::Ptt::new() {
@@ -303,6 +308,13 @@ fn build(app: &gtk4::Application) {
                             s.bubble = "No keyboard has the Copilot key.".into();
                         }
                     }
+                    if m["acquire"].as_bool() == Some(true) {
+                        let fx = s.voice.acquire(id);
+                        apply(&mut s, fx, &entry, &win, ptt.as_mut(), &key_tx);
+                    }
+                    if m["release"].as_bool() == Some(true) {
+                        s.voice.release(id);
+                    }
                     if let Some(b) = m["busy"].as_bool() {
                         s.busy = b;
                         s.shown_until = (!b).then(|| Instant::now() + Duration::from_secs(10));
@@ -315,10 +327,12 @@ fn build(app: &gtk4::Application) {
                         s.moved = Some(Instant::now());
                     }
                     if let Some((x, y)) = point(&m["click"]) {
-                        s.rings.push((x, y, Instant::now()));
+                        // ring when the cursor arrives
+                        let at = s.moved.map_or(Instant::now(), |t| t + Duration::from_secs_f64(GLIDE)).max(Instant::now());
+                        s.rings.push((x, y, at));
                     }
                     if let Some(t) = m["say"].as_str() {
-                        s.bubble = t.into();
+                        say(&mut s, t);
                     }
                     if let Some(t) = m["ask"].as_str() {
                         s.ask = Some((t.into(), id));
@@ -330,39 +344,13 @@ fn build(app: &gtk4::Application) {
                 }
             }
         }
-        // voice: end a lone tap, then take Wispr's text
-        if let Some(g) = s.gesture {
-            let (g, a) = g.tick(Instant::now());
-            if a != Action::None {
-                voice_action(&mut s, g, a, &entry, &win, ptt.as_mut());
-                region = true;
-            }
-        }
-        let text = entry.text().trim().to_string();
-        let settled = changed.get().is_some_and(|t| t.elapsed() >= SETTLE);
+        // voice: pauses, Wispr's text and the action lock
         let req = request.take();
-        if s.gesture.is_some() {
-            let send = req == Some(true)
-                || s.wait.is_some_and(|w| !w.discard && !text.is_empty() && settled);
-            let close = req == Some(false)
-                || s.wait.is_some_and(|w| w.since.elapsed() >= if w.discard { Duration::from_millis(1500) } else { TRANSCRIBE });
-            if send && !text.is_empty() {
-                let line = serde_json::json!({ "task": text }).to_string();
-                for id in s.listeners.clone() {
-                    s.send(id, &line);
-                }
-                s.bubble = format!("\u{201c}{text}\u{201d}");
-                s.shown_until = Some(Instant::now() + Duration::from_secs(10));
-                close_box(&mut s, &entry, &win, ptt.as_mut());
-                region = true;
-            } else if close || send {
-                if s.wait.is_some_and(|w| !w.discard) && req.is_none() {
-                    s.bubble = "I didn't catch that.".into();
-                    s.shown_until = Some(Instant::now() + Duration::from_secs(4));
-                }
-                close_box(&mut s, &entry, &win, ptt.as_mut());
-                region = true;
-            }
+        let text = entry.text().to_string();
+        let fx = s.voice.tick(Instant::now(), &text, changed.get(), req == Some(true), req == Some(false));
+        if !fx.is_empty() {
+            apply(&mut s, fx, &entry, &win, ptt.as_mut(), &key_tx);
+            region = true;
         }
         let shown = s.show_agent(Instant::now());
         if shown != s.shown {
@@ -375,14 +363,18 @@ fn build(app: &gtk4::Application) {
         }
         let now = Instant::now();
         if let Some(t) = s.moved {
-            let k = (now.duration_since(t).as_secs_f64() / 0.3).min(1.0);
-            let k = 1.0 - (1.0 - k).powi(3);
-            s.pos = (s.from.0 + (s.to.0 - s.from.0) * k, s.from.1 + (s.to.1 - s.from.1) * k);
+            let k = (now.duration_since(t).as_secs_f64() / GLIDE).min(1.0);
+            // ease in and out, on a gentle curve to the side
+            let k = if k < 0.5 { 4.0 * k * k * k } else { 1.0 - (-2.0 * k + 2.0).powi(3) / 2.0 };
+            let (a, b) = (s.from, s.to);
+            let c = ((a.0 + b.0) / 2.0 - (b.1 - a.1) * 0.2, (a.1 + b.1) / 2.0 + (b.0 - a.0) * 0.2);
+            let q = |p0: f64, p1: f64, p2: f64| (1.0 - k) * (1.0 - k) * p0 + 2.0 * (1.0 - k) * k * p1 + k * k * p2;
+            s.pos = (q(a.0, c.0, b.0), q(a.1, c.1, b.1));
         }
         let pos = s.pos;
         s.trail.push((pos.0, pos.1, now));
-        s.trail.retain(|p| now.duration_since(p.2).as_secs_f64() < 0.35);
-        s.rings.retain(|r| now.duration_since(r.2).as_secs_f64() < 0.6);
+        s.trail.retain(|p| now.duration_since(p.2).as_secs_f64() < TRAIL);
+        s.rings.retain(|r| now.saturating_duration_since(r.2).as_secs_f64() < RING + 0.2);
         if s.ask.is_none() && s.listeners.is_empty() && now.duration_since(last) > IDLE {
             app.quit();
         }
@@ -395,49 +387,85 @@ fn build(app: &gtk4::Application) {
     });
 }
 
-/// voice_action applies a step of the key gesture.
-fn voice_action(s: &mut State, g: Gesture, a: Action, entry: &gtk4::Entry, win: &gtk4::ApplicationWindow, ptt: Option<&mut voice::Ptt>) {
-    let was = s.gesture;
-    s.gesture = Some(g);
-    let set = |down: bool| {
-        if let Some(p) = ptt {
-            p.set(down);
-        }
-    };
-    match a {
-        Action::Start => {
-            set(true);
-            s.wait = None;
-            entry.set_text("");
-            entry.set_placeholder_text(Some("Listening\u{2026} let go of the key to send"));
-            entry.set_visible(true);
-            // Wispr types into the focused text field
-            win.set_keyboard_mode(KeyboardMode::Exclusive);
-            entry.grab_focus();
-        }
-        Action::Send | Action::Cancel => {
-            set(false);
-            s.wait = Some(Wait { since: Instant::now(), discard: a == Action::Cancel });
-            entry.set_placeholder_text(Some("Transcribing\u{2026}"));
-        }
-        Action::None => {
-            if g == Gesture::HandsFree && was != Some(Gesture::HandsFree) {
-                entry.set_placeholder_text(Some("Hands-free: tap the Copilot key to send"));
+/// apply carries out the effects of a voice step.
+fn apply(s: &mut State, fx: Vec<Effect>, entry: &gtk4::Entry, win: &gtk4::ApplicationWindow, mut ptt: Option<&mut voice::Ptt>, tx: &mpsc::Sender<Event>) {
+    for f in fx {
+        match f {
+            Effect::Latch(down) => {
+                if let Some(p) = ptt.as_deref_mut() {
+                    p.set(down);
+                }
+            }
+            Effect::Keyboard(take) => {
+                if take {
+                    entry.set_text("");
+                    // Wispr types into the focused text field
+                    win.set_keyboard_mode(KeyboardMode::Exclusive);
+                    entry.grab_focus();
+                } else {
+                    win.set_keyboard_mode(KeyboardMode::None);
+                    entry.set_text("");
+                }
+            }
+            Effect::Show(show) => entry.set_visible(show),
+            Effect::Hint(h) => entry.set_placeholder_text(Some(h)),
+            Effect::Mic(on) => {
+                if let Some(mut m) = s.mic.take() {
+                    let _ = m.kill();
+                    std::thread::spawn(move || m.wait());
+                }
+                if on {
+                    match listen_mic(tx.clone()) {
+                        Ok(m) => s.mic = Some(m),
+                        Err(e) => say(s, &format!("No microphone level for auto mode: pw-record: {e}")),
+                    }
+                }
+                entry.set_visible(s.voice.active());
+            }
+            Effect::Send(text) => {
+                let line = serde_json::json!({ "task": text }).to_string();
+                for id in s.listeners.clone() {
+                    s.send(id, &line);
+                }
+                say(s, &format!("\u{201c}{text}\u{201d}"));
+                s.shown_until = Some(Instant::now() + Duration::from_secs(10));
+            }
+            Effect::Grant(id) => s.send(id, r#"{"granted":true}"#),
+            Effect::Say(t) => {
+                say(s, t);
+                s.shown_until = Some(Instant::now() + Duration::from_secs(4));
             }
         }
     }
 }
 
-/// close_box hides the text box and gives the keyboard back.
-fn close_box(s: &mut State, entry: &gtk4::Entry, win: &gtk4::ApplicationWindow, ptt: Option<&mut voice::Ptt>) {
-    if let Some(p) = ptt {
-        p.set(false);
+fn say(s: &mut State, text: &str) {
+    if s.bubble != text {
+        s.bubble = text.into();
+        s.bubble_since = Some(Instant::now());
     }
-    s.gesture = None;
-    s.wait = None;
-    entry.set_visible(false);
-    entry.set_text("");
-    win.set_keyboard_mode(KeyboardMode::None);
+}
+
+/// listen_mic measures the microphone level every 50 ms, for the pauses of
+/// auto mode. Wispr records the same microphone at the same time.
+fn listen_mic(tx: mpsc::Sender<Event>) -> std::io::Result<std::process::Child> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut mic = Command::new("pw-record")
+        .args(["--raw", "--rate", "16000", "--channels", "1", "--format", "s16", "-"])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut out = mic.stdout.take().expect("piped stdout");
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1600];
+        while out.read_exact(&mut buf).is_ok() {
+            let sum: f64 = buf.chunks_exact(2).map(|b| (i16::from_le_bytes([b[0], b[1]]) as f64 / 32768.0).powi(2)).sum();
+            if tx.send(Event::Level((sum / 800.0).sqrt() as f32)).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(mic)
 }
 
 fn point(v: &Value) -> Option<(f64, f64)> {
@@ -458,7 +486,7 @@ fn input_region(win: &gtk4::ApplicationWindow, s: &State) {
         if s.shown {
             let _ = region.union_rectangle(&rect(s.pill()));
         }
-        if s.gesture.is_some() {
+        if s.voice.active() {
             let _ = region.union_rectangle(&rect(s.text_box()));
         }
         if s.ask.is_some() {
@@ -507,27 +535,38 @@ fn draw(cr: &Context, s: &State) {
     cr.set_operator(cairo::Operator::Clear);
     let _ = cr.paint();
     cr.set_operator(cairo::Operator::Over);
+    cr.set_line_cap(cairo::LineCap::Round);
     for p in s.trail.windows(2) {
-        let age = now.duration_since(p[1].2).as_secs_f64();
-        rgba(cr, TEAL, 0.5 * (1.0 - age / 0.35));
-        cr.set_line_width(4.0);
+        let fade = 1.0 - now.duration_since(p[1].2).as_secs_f64() / TRAIL;
+        rgba(cr, TEAL, 0.55 * fade);
+        cr.set_line_width(1.0 + 6.0 * fade);
         cr.move_to(p[0].0, p[0].1);
         cr.line_to(p[1].0, p[1].1);
         let _ = cr.stroke();
     }
     for &(x, y, t) in &s.rings {
-        let a = now.duration_since(t).as_secs_f64() / 0.6;
-        rgba(cr, TEAL, 1.0 - a);
-        cr.set_line_width(3.0);
-        cr.arc(x, y, 10.0 + 30.0 * a, 0.0, 2.0 * PI);
-        let _ = cr.stroke();
+        // two ripples, the second a little later
+        for delay in [0.0, 0.18] {
+            let a = (now.saturating_duration_since(t).as_secs_f64() - delay) / RING;
+            if !(0.0..1.0).contains(&a) || now < t {
+                continue;
+            }
+            let e = 1.0 - (1.0 - a).powi(2);
+            rgba(cr, TEAL, 0.9 * (1.0 - a));
+            cr.set_line_width(3.0 * (1.0 - a) + 1.0);
+            cr.arc(x, y, 8.0 + 38.0 * e, 0.0, 2.0 * PI);
+            let _ = cr.stroke();
+        }
     }
+    draw_levels(cr, s);
     if !s.shown {
         return draw_card(cr, s);
     }
     let (x, y) = s.pos;
-    rgba(cr, TEAL, 0.25);
-    cr.arc(x, y, 16.0, 0.0, 2.0 * PI);
+    // the halo breathes while the agent waits
+    let breath = (now.duration_since(s.voice_epoch()).as_secs_f64() * 2.0 * PI / 1.6).sin();
+    rgba(cr, TEAL, 0.18 + 0.08 * breath);
+    cr.arc(x, y, 17.0 + 4.0 * breath, 0.0, 2.0 * PI);
     let _ = cr.fill();
     rgba(cr, TEAL, 1.0);
     cr.arc(x, y, 7.0, 0.0, 2.0 * PI);
@@ -539,18 +578,21 @@ fn draw(cr: &Context, s: &State) {
     cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Normal);
     cr.set_font_size(15.0);
     if !s.bubble.is_empty() {
+        // new words fade in and rise into place
+        let f = s.bubble_since.map_or(1.0, |t| (now.duration_since(t).as_secs_f64() / 0.3).min(1.0));
+        let rise = 8.0 * (1.0 - f);
         let lines = wrap(cr, &s.bubble, 340.0);
         let bw = lines.iter().map(|l| advance(cr, l)).fold(0.0, f64::max) + 28.0;
         let bh = 22.0 * lines.len() as f64 + 18.0;
         let bx = (x + 24.0).min(s.size.0 - bw - 10.0).max(10.0);
-        let by = (y + 18.0).min(s.size.1 - bh - 10.0).max(10.0);
-        rgba(cr, DARK, 0.92);
+        let by = (y + 18.0).min(s.size.1 - bh - 10.0).max(10.0) + rise;
+        rgba(cr, DARK, 0.92 * f);
         rounded(cr, bx, by, bw, bh, 12.0);
         let _ = cr.fill_preserve();
-        rgba(cr, TEAL, 0.9);
+        rgba(cr, TEAL, 0.9 * f);
         cr.set_line_width(1.5);
         let _ = cr.stroke();
-        rgba(cr, WHITE, 1.0);
+        rgba(cr, WHITE, f);
         for (i, l) in lines.iter().enumerate() {
             cr.move_to(bx + 14.0, by + 26.0 + 22.0 * i as f64);
             let _ = cr.show_text(l);
@@ -565,6 +607,24 @@ fn draw(cr: &Context, s: &State) {
     cr.move_to(px + (pw - advance(cr, "Stop")) / 2.0, py + 20.0);
     let _ = cr.show_text("Stop");
     draw_card(cr, s);
+}
+
+/// draw_levels shows the microphone level above the text box in auto mode,
+/// so that the human sees that the overlay hears them.
+fn draw_levels(cr: &Context, s: &State) {
+    if !s.voice.auto {
+        return;
+    }
+    let (bx, by, bw, _) = s.text_box();
+    let n = s.voice.levels.len();
+    let step = bw / 40.0;
+    for (i, l) in s.voice.levels.iter().enumerate() {
+        let h = 4.0 + 26.0 * *l as f64;
+        let x = bx + bw - (n - i) as f64 * step;
+        rgba(cr, TEAL, 0.4 + 0.6 * *l as f64);
+        rounded(cr, x, by - 10.0 - h, step * 0.6, h, step * 0.3);
+        let _ = cr.fill();
+    }
 }
 
 fn draw_card(cr: &Context, s: &State) {
