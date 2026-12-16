@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Offstage Agent
+Comment=Type a task for the desktop agent
+Exec=offstage-overlay --write
+Icon=input-keyboard
+Terminal=false
+Categories=Utility;

@@ -7,7 +7,8 @@
 //! Hold the key to talk; let go to send. Double-tap for auto mode: the
 //! overlay keeps listening, and each pause ends a sentence that goes to the
 //! agent as a task. Tap again to leave auto mode. A lone short tap sends
-//! nothing; during a task it stops the task.
+//! nothing; during a task it stops the task. A click on the resting orb
+//! opens the box for a typed task.
 //!
 //! The human always wins: during a task, any other key, button, touch or
 //! pointer move on a real device stops the task.
@@ -30,7 +31,7 @@ pub const HOLD: Duration = Duration::from_millis(350);
 /// The second tap of a double-tap comes within this time.
 pub const DOUBLE: Duration = Duration::from_millis(350);
 /// In auto mode, this much quiet after speech ends a sentence.
-pub const PAUSE: Duration = Duration::from_millis(1200);
+pub const PAUSE: Duration = Duration::from_millis(900);
 /// Text that stays this long without a change is what Wispr typed.
 pub const SETTLE: Duration = Duration::from_millis(300);
 /// How long to wait for Wispr to type a sentence.
@@ -93,6 +94,8 @@ pub enum Phase {
     Ending { discard: bool },
     /// The box has the keyboard; waiting for Wispr's text.
     Typing { since: Instant, discard: bool },
+    /// The human types a task in the box: Enter sends it, Esc closes it.
+    Writing,
 }
 
 /// Effect is what the overlay must do after a step of Voice.
@@ -135,6 +138,7 @@ const HINT_HOLD: &str = "Listening\u{2026} let go of the key to send";
 const HINT_AUTO: &str = "Auto: listening. Pause to send; tap the key to stop";
 const HINT_WAIT: &str = "Waiting for the agent to finish its step\u{2026}";
 const HINT_TYPING: &str = "Typing\u{2026}";
+const HINT_WRITE: &str = "Type a task. Enter sends it; Esc closes";
 
 impl Voice {
     pub fn key(&mut self, down: bool, now: Instant) -> Vec<Effect> {
@@ -170,6 +174,15 @@ impl Voice {
             }
             Action::None => vec![],
         }
+    }
+
+    /// write opens the box for a typed task (a click on the orb).
+    pub fn write(&mut self) -> Vec<Effect> {
+        if self.phase != Phase::Off || self.auto {
+            return vec![];
+        }
+        self.phase = Phase::Writing;
+        vec![Effect::Keyboard(true), Effect::Show(true), Effect::Hint(HINT_WRITE)]
     }
 
     /// end ends the sentence that Wispr records.
@@ -233,6 +246,8 @@ impl Voice {
                     fx.extend(self.typed(None));
                 }
             }
+            Phase::Writing if esc => fx.extend(self.typed(None)),
+            Phase::Writing if enter && !text.trim().is_empty() => fx.extend(self.typed(Some(text.trim().to_string()))),
             _ => {}
         }
         fx
@@ -263,7 +278,7 @@ impl Voice {
 
     /// acquire asks for the action lock for client id.
     pub fn acquire(&mut self, id: usize) -> Vec<Effect> {
-        if matches!(self.phase, Phase::Typing { .. }) {
+        if matches!(self.phase, Phase::Typing { .. } | Phase::Writing) {
             self.pending.push_back(id);
             return vec![];
         }
@@ -492,6 +507,22 @@ mod tests {
         // tap: leave auto mode with nothing said
         v.key(true, ms(t0, 5000));
         assert!(!v.auto);
+    }
+
+    #[test]
+    fn voice_orb_click_opens_typing_box() {
+        let t0 = Instant::now();
+        let mut v = Voice::default();
+        assert_eq!(v.write(), [Effect::Keyboard(true), Effect::Show(true), Effect::Hint(HINT_WRITE)]);
+        assert!(v.active());
+        assert!(v.acquire(3).is_empty(), "the agent must wait while the human types");
+        assert!(v.tick(ms(t0, 60_000), "open fi", Some(t0), false, false).is_empty(), "no timeout, no send on a pause");
+        let fx = v.tick(ms(t0, 60_100), "open files", Some(t0), true, false);
+        assert!(fx.contains(&Effect::Send("open files".into())) && fx.contains(&Effect::Grant(3)), "{fx:?}");
+        assert_eq!(v.phase, Phase::Off);
+        v.write();
+        let fx = v.tick(ms(t0, 61_000), "never mind", Some(t0), false, true);
+        assert!(!fx.iter().any(|f| matches!(f, Effect::Send(_))) && fx.contains(&Effect::Show(false)), "{fx:?}");
     }
 
     #[test]

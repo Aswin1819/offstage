@@ -166,6 +166,11 @@ impl State {
     fn rest(&self) -> (f64, f64) {
         (self.size.0 - 64.0, self.size.1 - 64.0)
     }
+    /// orb is the area of the resting orb: a click there opens the box.
+    fn orb(&self) -> (f64, f64, f64, f64) {
+        let (x, y) = self.rest();
+        (x - 36.0, y - 36.0, 72.0, 72.0)
+    }
     /// animating is true while anything on the overlay moves or shows.
     fn animating(&self, now: Instant) -> bool {
         self.visible(now) > 0.0 || self.voice.auto || !self.rings.is_empty() || !self.sparks.is_empty() || !self.trail.is_empty() || self.ask.is_some()
@@ -180,6 +185,17 @@ impl State {
 }
 
 fn main() -> glib::ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--write") {
+        // the launcher icon: ask the running overlay to open the box
+        for _ in 0..50 {
+            if let Ok(mut c) = UnixStream::connect(socket_path()) {
+                return if writeln!(c, r#"{{"write":true}}"#).is_ok() { glib::ExitCode::SUCCESS } else { glib::ExitCode::FAILURE };
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!("offstage-overlay: no overlay at {}: start the agent first (offstage agent -serve)", socket_path());
+        return glib::ExitCode::FAILURE;
+    }
     let app = gtk4::Application::builder()
         .application_id("dev.offstage.overlay")
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE) // a restart must not hand over to a dying copy
@@ -276,10 +292,14 @@ fn build(app: &gtk4::Application) {
         });
     }
     let press = gtk4::GestureClick::new();
+    let write = Rc::new(Cell::new(false)); // the orb was clicked: open the box
     {
-        let (state, win) = (state.clone(), win.clone());
+        let (state, win, write) = (state.clone(), win.clone(), write.clone());
         press.connect_pressed(move |_, _, x, y| {
             let mut s = state.borrow_mut();
+            if s.resting() && inside(s.orb(), x, y) {
+                write.set(true);
+            }
             if inside(s.pill(), x, y) {
                 stop(&mut s, "Stopped.");
             }
@@ -385,6 +405,7 @@ fn build(app: &gtk4::Application) {
                 }
                 Event::Level(rms) => s.voice.level(rms, Instant::now()),
                 Event::Message(m, id) => {
+                    region |= m["listen"].as_bool() == Some(true);
                     if m["listen"].as_bool() == Some(true) && s.listeners.insert(id) && ptt.is_none() {
                         match voice::Ptt::new() {
                             Ok(p) => ptt = Some(p),
@@ -400,6 +421,9 @@ fn build(app: &gtk4::Application) {
                         {
                             s.bubble = "No keyboard has the Copilot key.".into();
                         }
+                    }
+                    if m["write"].as_bool() == Some(true) {
+                        write.set(true);
                     }
                     if m["acquire"].as_bool() == Some(true) {
                         let fx = s.voice.acquire(id);
@@ -439,6 +463,11 @@ fn build(app: &gtk4::Application) {
             }
         }
         // voice: pauses, Wispr's text and the action lock
+        if write.take() && !s.listeners.is_empty() {
+            let fx = s.voice.write();
+            apply(&mut s, fx, &entry, &win, ptt.as_mut(), &key_tx);
+            region = true;
+        }
         let req = request.take();
         let text = entry.text().to_string();
         let fx = s.voice.tick(Instant::now(), &text, changed.get(), req == Some(true), req == Some(false));
@@ -631,7 +660,7 @@ fn inside((x, y, w, h): (f64, f64, f64, f64), px: f64, py: f64) -> bool {
     px >= x && px <= x + w && py >= y && py <= y + h
 }
 
-/// input_region lets the Stop pill and an open card take input; every other
+/// input_region lets the Stop pill, the resting orb, the box and an open card take input; every other
 /// pixel passes clicks through to the windows below.
 fn input_region(win: &gtk4::ApplicationWindow, s: &State) {
     let Some(surface) = win.surface() else { return };
@@ -643,6 +672,8 @@ fn input_region(win: &gtk4::ApplicationWindow, s: &State) {
         }
         if s.voice.active() {
             let _ = region.union_rectangle(&rect(s.text_box()));
+        } else if s.resting() {
+            let _ = region.union_rectangle(&rect(s.orb()));
         }
         if s.ask.is_some() {
             let _ = region.union_rectangle(&rect(s.card()));
