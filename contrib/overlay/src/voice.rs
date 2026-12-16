@@ -29,7 +29,7 @@ pub const DOUBLE: Duration = Duration::from_millis(350);
 /// In auto mode, this much quiet after speech ends a sentence.
 pub const PAUSE: Duration = Duration::from_millis(1200);
 /// Text that stays this long without a change is what Wispr typed.
-pub const SETTLE: Duration = Duration::from_millis(800);
+pub const SETTLE: Duration = Duration::from_millis(300);
 /// How long to wait for Wispr to type a sentence.
 pub const TRANSCRIBE: Duration = Duration::from_secs(8);
 /// After a cancelled sentence, the box keeps the keyboard this long, so
