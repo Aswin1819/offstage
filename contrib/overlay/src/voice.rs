@@ -337,9 +337,9 @@ impl Ptt {
         if down != self.down {
             self.down = down;
             let key = |k: KeyCode, v: i32| InputEvent::new(EventType::KEY.0, k.code(), v);
-            let mods = [KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTSHIFT];
-            // The Copilot key also holds Win+Shift, and Wispr ignores Right Ctrl
-            // with other modifiers down. A press and release here clears them
+            let mods = [KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_F23];
+            // The Copilot key holds Win+Shift+F23, and Wispr ignores Right Ctrl
+            // while other keys are down. A press and release here clears them
             // for Wispr; Hyprland ignores this device.
             let mut batches = vec![vec![key(KeyCode::KEY_RIGHTCTRL, down as i32)]];
             if down {
