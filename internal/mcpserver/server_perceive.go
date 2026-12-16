@@ -31,7 +31,7 @@ type actIn struct {
 	Ack             string   `json:"ack,omitempty" jsonschema:"reason for an ack_required block"`
 	Screen          string   `json:"screen,omitempty"`
 	Ref             string   `json:"ref"`
-	Op              string   `json:"op" jsonschema:"click, double_click, type, key, hover or scroll"`
+	Op              string   `json:"op" jsonschema:"click, double_click, open (click then Return: opens a file or folder), type, key, hover or scroll"`
 	Text            string   `json:"text,omitempty"`
 	Keys            []string `json:"keys,omitempty"`
 	Direction       string   `json:"direction,omitempty"`

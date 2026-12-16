@@ -219,3 +219,10 @@ func TestStepsToolHTMLReport(t *testing.T) {
 		t.Fatalf("err=%v res=%+v", err, res)
 	}
 }
+
+func TestParseStepOpen(t *testing.T) {
+	st, err := parseStep(`open name="beta"`)
+	if err != nil || st.verb != "open" {
+		t.Fatalf("step %+v, err %v", st, err)
+	}
+}

@@ -723,7 +723,7 @@ func TestActOCRLayoutShiftReResolves(t *testing.T) {
 	if _, err := act(context.Background(), in, src, tb, ActOp{Ref: "o1", Op: "click"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(in.calls) != 2 || in.calls[1] != "click 10,40 x1" {
+	if len(in.calls) != 3 || in.calls[1] != "click 10,40 x1" {
 		t.Fatalf("calls %v", in.calls)
 	}
 
@@ -1101,5 +1101,33 @@ func TestFindRootAndGroup(t *testing.T) {
 	}
 	if _, err := Find(context.Background(), src, tb, regexp.MustCompile("Mute"), "", "e999", 0); err == nil {
 		t.Fatal("an unknown root must fail")
+	}
+}
+
+func TestActOCROpenClicksReturnsAndMovesOff(t *testing.T) {
+	fastTiming(t)
+	label := Node{Key: "ocr:1", Role: "text", Name: "beta", X: 50, Y: 60}
+	tb := NewTable()
+	tb.Assign([]Node{label})
+	in := &fakeInput{}
+	if _, err := act(context.Background(), in, &fakeSource{name: "atspi+ocr", reads: [][]Node{{label}}}, tb, ActOp{Ref: "o1", Op: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"move 50,60", "click 50,60 x1", "keys Return", "move 0,0"}; !slices.Equal(in.calls, want) {
+		t.Fatalf("calls %v, want %v", in.calls, want)
+	}
+}
+
+func TestActTreeClickKeepsPointer(t *testing.T) {
+	fastTiming(t)
+	b := button("k1", "Save", 10, 20)
+	tb := NewTable()
+	tb.Assign([]Node{b})
+	in := &fakeInput{}
+	if _, err := act(context.Background(), in, &fakeSource{name: "atspi+ocr", reads: [][]Node{{b}}}, tb, ActOp{Ref: "e1", Op: "click"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"move 10,20", "click 10,20 x1"}; !slices.Equal(in.calls, want) {
+		t.Fatalf("calls %v, want %v", in.calls, want)
 	}
 }

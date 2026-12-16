@@ -139,7 +139,9 @@ func Act(ctx context.Context, cl screen.Surface, src Source, t *Table, op ActOp)
 	return act(ctx, wlInput{cl}, src, t, op)
 }
 
-var ops = map[string]bool{"click": true, "double_click": true, "type": true, "key": true, "hover": true, "scroll": true}
+// open is click, then Return: a second double-click right after a view
+// change is often lost (seen in Thunar), and Return opens the selection.
+var ops = map[string]bool{"click": true, "double_click": true, "open": true, "type": true, "key": true, "hover": true, "scroll": true}
 
 // ValidOp reports whether Act knows op.
 func ValidOp(op string) bool { return ops[op] }
@@ -167,6 +169,10 @@ func act(ctx context.Context, in inputter, src Source, t *Table, op ActOp) (Diff
 			err = pressAt(ctx, in, n, func() error { return in.click(n.X, n.Y, 1) })
 		case op.Op == "double_click":
 			err = pressAt(ctx, in, n, func() error { return in.click(n.X, n.Y, 2) })
+		case op.Op == "open":
+			if err = pressAt(ctx, in, n, func() error { return in.click(n.X, n.Y, 1) }); err == nil {
+				err = in.keys([]string{"Return"})
+			}
 		case op.Op == "type":
 			click := func() error { return pressAt(ctx, in, n, func() error { return in.click(n.X, n.Y, 1) }) }
 			// OCR has no focus state: click, then type. Other sources click once
@@ -189,6 +195,11 @@ func act(ctx context.Context, in inputter, src Source, t *Table, op ActOp) (Diff
 		case op.Op == "scroll":
 			err = pressAt(ctx, in, n, func() error { return in.scroll(n.X, n.Y, direction(op), 3) })
 		}
+		// A hover highlight or tooltip hides the text under the pointer, and
+		// OCR reads only what it sees: move the pointer off the text.
+		if err == nil && !press && isOCRKey(n.Key) && slices.Contains([]string{"click", "double_click", "open", "scroll"}, op.Op) {
+			err = in.move(0, 0)
+		}
 		return err
 	})
 }
@@ -208,7 +219,7 @@ func direction(op ActOp) string {
 // Path "atspi". Any other answer goes on with aim and send.
 func actWith(ctx context.Context, src Source, t *Table, op ActOp, direct func(n Node) error, send func(n Node, press bool) error) (Diff, error) {
 	if !ops[op.Op] {
-		return Diff{}, fmt.Errorf("unknown op %q (click, double_click, type, key, hover, scroll)", op.Op)
+		return Diff{}, fmt.Errorf("unknown op %q (click, double_click, open, type, key, hover, scroll)", op.Op)
 	}
 	old, ok := t.Lookup(op.Ref)
 	if !ok {
@@ -228,7 +239,7 @@ func actWith(ctx context.Context, src Source, t *Table, op ActOp, direct func(n 
 			return Diff{}, err
 		}
 		if n.ActionOnly { // its coordinates are not reliable: no pointer input
-			if op.Op != "click" && op.Op != "double_click" {
+			if op.Op != "click" && op.Op != "double_click" && op.Op != "open" {
 				return Diff{}, screen.Errf(screen.CodeUnsupported, "use click on menu items, or key to navigate the menu",
 					"%s %q has no reliable coordinates for %s", n.Role, n.Name, op.Op)
 			}
@@ -272,7 +283,7 @@ func aim(ctx context.Context, src Source, n Node, op string) (Node, bool, error)
 		switch {
 		case err == nil && !r.Offscreen:
 			n = r
-		case strings.HasPrefix(src.Name(), "atspi") && !isOCRKey(n.Key) && op == "click":
+		case strings.HasPrefix(src.Name(), "atspi") && !isOCRKey(n.Key) && (op == "click" || op == "open"):
 			return n, true, nil // DoAction needs no coordinates
 		case err != nil:
 			return n, false, err

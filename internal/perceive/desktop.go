@@ -49,13 +49,12 @@ func ChooseDesktop(ctx context.Context, c *desktop.Conn, t Target, want string) 
 		}
 		return shifted{src, t.Windows[0].At}, nil
 	}
-	ocr := func() Source {
-		addr := ""
-		if len(t.Windows) == 1 {
-			addr = t.Windows[0].Address
-		}
-		return newOCR(func(o screen.ShotOptions) (*screen.ShotResult, error) { return c.Shot(addr, o) })
+	addr := ""
+	if len(t.Windows) == 1 {
+		addr = t.Windows[0].Address
 	}
+	shot := func(o screen.ShotOptions) (*screen.ShotResult, error) { return c.Shot(addr, o) }
+	ocr := func() Source { return newOCR(shot) }
 	switch want {
 	case "cdp":
 		if port == 0 {
@@ -69,6 +68,19 @@ func ChooseDesktop(ctx context.Context, c *desktop.Conn, t Target, want string) 
 			return nil, screen.Errf(screen.CodeNoSource, "run offstage setup", "Tesseract has no English OCR data")
 		}
 		return ocr(), nil
+	case "mixed", "atspi+ocr", "cdp+ocr":
+		if !ocrOK() {
+			return nil, screen.Errf(screen.CodeNoSource, "run offstage setup", "Tesseract has no English OCR data")
+		}
+		base, _ := strings.CutSuffix(want, "+ocr")
+		if base == "mixed" {
+			base = "auto"
+		}
+		tree, err := ChooseDesktop(ctx, c, t, base)
+		if err != nil || tree.Name() == "ocr" {
+			return tree, err
+		}
+		return NewMixed(tree, &ocrSource{shot: shot}), nil
 	case "auto":
 		cdpNote := ""
 		if port > 0 {
@@ -91,7 +103,7 @@ func ChooseDesktop(ctx context.Context, c *desktop.Conn, t Target, want string) 
 		}
 		return nil, screen.Errf(screen.CodeNoSource, "run offstage setup for OCR", "the desktop windows have no DevTools answer, no AT-SPI application and no OCR data%s", cdpNote)
 	}
-	return nil, fmt.Errorf("unknown source %q (auto, cdp, atspi, ocr)", want)
+	return nil, fmt.Errorf("unknown source %q (auto, cdp, atspi, ocr, mixed)", want)
 }
 
 // DevToolsPort returns the port of the --remote-debugging-port argument of
