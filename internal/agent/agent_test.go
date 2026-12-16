@@ -164,3 +164,18 @@ func TestRunTakesMoreSpeech(t *testing.T) {
 		t.Fatalf("speech missing:\n%s\n%s", bodies[1], bodies[2])
 	}
 }
+
+func TestPlainStep(t *testing.T) {
+	for in, want := range map[string]string{
+		`click role=button name="Click to start a search"`: "Clicking Click to start a search",
+		`type role=combobox name~"Search" "Qilin Lab"`:     "Typing Qilin Lab",
+		`key Return`:                    "Pressing Return",
+		`key type google chrome`:        "Typing google chrome",
+		`click ref=e174`:                "Clicking",
+		`expect role=link name~"Qilin"`: "",
+	} {
+		if got := plain(in); got != want {
+			t.Errorf("plain(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

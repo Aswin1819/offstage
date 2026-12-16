@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -41,7 +42,7 @@ Prefer steps, and put as much of the task as you can in one steps call: each cal
 Call screenshot only when the text is not enough: icons without labels, colours, shapes or layout. Then use click at screen pixels: divide the image pixels of a scaled screenshot by its scale.
 Never click an element only to learn what it does.
 Never change anything that the task does not ask for. When an action is refused, do not retry it.
-When the task is done, reply with a short plain answer and no tool call.`
+When the task is done, reply with a short plain answer and no tool call. The human reads your text in a small bubble: write one or two short sentences in plain words, with no links, refs, code or locators.`
 
 // Options configure one run.
 type Options struct {
@@ -248,7 +249,11 @@ func hotkey(ctx context.Context, cs Session, o *Options, args map[string]any) ([
 	if err := o.Overlay.Acquire(ctx); err != nil {
 		return fail(err)
 	}
-	o.Overlay.Say("Pressing " + strings.Join(keys, ", "))
+	var said []string
+	for _, k := range keys {
+		said = append(said, plain("key "+k))
+	}
+	o.Overlay.Say(strings.Join(said, " · "))
 	focus, summary, err := o.Hotkey(keys)
 	o.Overlay.Release()
 	if err != nil {
@@ -293,7 +298,13 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 			time.Sleep(Glide) // let the human see where the agent clicks
 		}
 	case "steps":
-		o.Overlay.Say(strings.ReplaceAll(strings.TrimSpace(fmt.Sprint(args["steps"])), "\n", "  ·  "))
+		var said []string
+		for _, l := range strings.Split(fmt.Sprint(args["steps"]), "\n") {
+			if w := plain(strings.TrimSpace(l)); w != "" {
+				said = append(said, w)
+			}
+		}
+		o.Overlay.Say(strings.Join(said, " · "))
 	case "screenshot":
 		o.Overlay.Say("Looking at the screen")
 	}
@@ -467,4 +478,39 @@ func asList(v any) []any {
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(s, "\n")
 	return s
+}
+
+var quoted = regexp.MustCompile(`"([^"]*)"`)
+
+// plain says a step or a hotkey entry in words for the bubble, without
+// locators: click role=button name="Save" is "Clicking Save". It returns ""
+// for steps that only check the screen.
+func plain(step string) string {
+	verb, rest, _ := strings.Cut(step, " ")
+	q := quoted.FindAllStringSubmatch(rest, -1)
+	name := ""
+	if len(q) > 0 {
+		name = " " + q[0][1]
+	}
+	switch verb {
+	case "click", "double_click":
+		return "Clicking" + name
+	case "open":
+		return "Opening" + name
+	case "hover":
+		return "Pointing at" + name
+	case "scroll":
+		return "Scrolling"
+	case "type":
+		if len(q) > 0 {
+			return "Typing " + q[len(q)-1][1]
+		}
+		return "Typing"
+	case "key":
+		if t, ok := strings.CutPrefix(rest, "type "); ok { // a hotkey entry
+			return "Typing " + t
+		}
+		return "Pressing " + rest
+	}
+	return ""
 }
