@@ -179,3 +179,18 @@ func TestPlainStep(t *testing.T) {
 		}
 	}
 }
+
+func TestRelocateStaleRefs(t *testing.T) {
+	view := "[e173] heading \"Results\" (1,2)\n  [e174] link \"Qilin Lab\" (3,4)\n[e175] button \"\" (5,6)\n[o9] text \"Companies\" (7,8)"
+	got := relocate("click ref=e174 | expect role=textbox\nclick ref=e175\nclick ref=o9", view)
+	want := "click role=link name=\"Qilin Lab\" | expect role=textbox\nclick ref=e175\nclick name=\"Companies\""
+	if got != want {
+		t.Errorf("relocate = %q, want %q", got, want)
+	}
+	if !stale(`click ref=e174: unsupported_input: no AT-SPI window of pid 3 has the title "x"`) || stale("timeout: no element") {
+		t.Error("stale misjudges")
+	}
+	if plain("window launch Google Chrome") != "Opening Google Chrome" {
+		t.Error(plain("window launch Google Chrome"))
+	}
+}

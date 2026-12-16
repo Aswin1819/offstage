@@ -14,6 +14,7 @@ import (
 	"github.com/hexadecimil/offstage/internal/desktop"
 	"github.com/hexadecimil/offstage/internal/hypr"
 	"github.com/hexadecimil/offstage/internal/mcpserver"
+	"github.com/hexadecimil/offstage/internal/perceive"
 	"github.com/hexadecimil/offstage/internal/proc"
 )
 
@@ -138,6 +139,11 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 		return e.fail(err)
 	}
 	defer cs.Close()
+	if off, err := perceive.EnableA11y(context.Background()); err != nil {
+		fmt.Fprintln(e.Stderr, "accessibility switch:", err)
+	} else if off {
+		fmt.Fprintln(e.Stderr, "turned on desktop accessibility: restart Firefox and Chrome once so that the agent reads their pages")
+	}
 	for {
 		ov, err := startOverlay()
 		if err != nil {
@@ -249,25 +255,51 @@ func desktopContext(o *agent.Options) {
 			time.Sleep(100 * time.Millisecond)
 			list, now, err = windowList(d)
 		}
-		// a new window slides and resizes the others: wait until no window moves,
-		// or the text view gets old coordinates
-		geom := func() string {
-			wins, _ := d.Windows()
-			return fmt.Sprint(wins)
-		}
-		for last, end := geom(), time.Now().Add(2*time.Second); time.Now().Before(end); {
-			time.Sleep(150 * time.Millisecond)
-			now := geom()
-			if now == last {
-				break
-			}
-			last = now
-		}
+		settle(d)
 		list, focus, err = windowList(d)
 		if err != nil {
 			return "", "", err
 		}
 		return focus.Address, fmt.Sprintf("Pressed. Focused window: %s: %s (workspace %s)\nOpen windows:\n%s%s", focus.Class, focus.Title, focus.Workspace.Name, list, menus(d)), nil
+	}
+	o.Manage = func(action, target string, ws int) (string, string, error) { return manage(d, action, target, ws) }
+	o.Clipboard = clipboard
+	o.Browser = func(addr string) bool {
+		wins, _ := d.Windows()
+		for _, w := range wins {
+			if w.Address == addr {
+				return isBrowser(w.Class)
+			}
+		}
+		return false
+	}
+}
+
+// isBrowser reports whether a window class is a web browser.
+func isBrowser(class string) bool {
+	c := strings.ToLower(class)
+	for _, b := range []string{"firefox", "chrome", "chromium", "brave", "edge", "vivaldi", "librewolf", "zen"} {
+		if strings.Contains(c, b) {
+			return true
+		}
+	}
+	return false
+}
+
+// settle waits until no window moves: a new window slides and resizes the
+// others, and the text view would get old coordinates.
+func settle(d desktop.Desktop) {
+	geom := func() string {
+		wins, _ := d.Windows()
+		return fmt.Sprint(wins)
+	}
+	for last, end := geom(), time.Now().Add(2*time.Second); time.Now().Before(end); {
+		time.Sleep(150 * time.Millisecond)
+		now := geom()
+		if now == last {
+			break
+		}
+		last = now
 	}
 }
 

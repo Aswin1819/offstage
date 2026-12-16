@@ -44,6 +44,7 @@ type ConfigDriver interface {
 	SendShortcutCmd(mods, key, address string) string
 	FocusWindowCmd(address string) string
 	MoveWindowCmd(address string, workspace int) string
+	CloseWindowCmd(address string) string
 }
 
 // Driver detects the configuration mode: OFFSTAGE_DRIVER=lua|classic wins;
@@ -145,6 +146,10 @@ func (d *luaDriver) MoveWindowCmd(address string, workspace int) string {
 		workspace, LuaString("address:"+address))
 }
 
+func (d *luaDriver) CloseWindowCmd(address string) string {
+	return "dispatch hl.dsp.window.close({ window = " + LuaString("address:"+address) + " })"
+}
+
 // luaExecCode builds the hl.exec_cmd call for a command and its rules.
 func luaExecCode(command string, rules ExecRules) string {
 	var opts []string
@@ -217,6 +222,10 @@ func (d *classicDriver) MoveWindowCmd(address string, workspace int) string {
 }
 
 // classicExecCommand builds the `dispatch exec [rules] cmd` request.
+func (d *classicDriver) CloseWindowCmd(address string) string {
+	return "dispatch closewindow address:" + address
+}
+
 func classicExecCommand(command string, rules ExecRules) string {
 	var r []string
 	if rules.Workspace != "" {

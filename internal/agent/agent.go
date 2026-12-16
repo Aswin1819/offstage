@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,7 +43,7 @@ Prefer steps, and put as much of the task as you can in one steps call: each cal
 Call screenshot only when the text is not enough: icons without labels, colours, shapes or layout. Then use click at screen pixels: divide the image pixels of a scaled screenshot by its scale.
 Never click an element only to learn what it does.
 Do what the human means, to the end, without asking: "search for my company page" means find the page and open it, not stop at the results. Pick the most likely reading from the task, the screen, your notes and earlier tasks. Ask only when a wrong guess would be costly.
-Pages and apps take time to load. When the view looks unfinished, wait with an expect step for what you need before you act or answer. Never answer that something "was still loading".
+Pages and apps take time to load. After a navigation or a launch, and when the view looks unfinished, call wait_loaded before you act or answer. Never answer that something "was still loading".
 Before you answer, make sure the screen shows the result. When a step failed, do not say that it worked: try another way.
 Never change anything that the task does not ask for. When an action is refused, do not retry it.
 When the task is done, reply with a short plain answer and no tool call. The human reads your text in a small bubble: write one or two short sentences in plain words, with no links, refs, code or locators.`
@@ -69,6 +70,19 @@ type Options struct {
 	// More returns what the human said since the last call: they talk while
 	// the agent works. nil means nobody talks.
 	More func() []string
+	// Manage launches, focuses, moves and closes the human's windows
+	// directly, without the launcher. It returns the window to work on, or
+	// "", and a summary of the windows. nil leaves out the window tool.
+	Manage func(action, target string, workspace int) (focus, summary string, err error)
+	// Clipboard returns the clipboard; with text, it writes text first. nil
+	// leaves out the clipboard tool.
+	Clipboard func(text *string) (string, error)
+	// Browser reports whether a window is a web browser. A browser page has a
+	// full accessibility tree, so the agent reads it without OCR, which takes
+	// seconds a read. nil reads every window with OCR too.
+	Browser func(window string) bool
+
+	seen *string // the last text view, to find a stale ref again
 }
 
 const morePrompt = `
@@ -84,11 +98,47 @@ func heard(msgs []block, said []string) {
 // hotkeyTool is the tool definition that the model gets with Options.Hotkey.
 var hotkeyTool = block{
 	"name":        "hotkey",
-	"description": "Press keys on the desktop as the human would, so that the desktop's own shortcuts run: switch workspace, open the app launcher, move or close a window. An entry \"type TEXT\" types TEXT where the keyboard focus is, such as an open launcher, which the screen view does not show. Example: [\"alt+d\", \"type google chrome\", \"Return\"]. Use steps for work inside the window. Afterwards you work on the window that has focus.",
+	"description": "Press keys on the desktop as the human would, so that the desktop's own shortcuts run: switch workspace or open a menu. To launch, focus, move or close an app, use the window tool when you have it. An entry \"type TEXT\" types TEXT where the keyboard focus is, such as an open launcher, which the screen view does not show. Example: [\"alt+d\", \"type google chrome\", \"Return\"]. Use steps for work inside the window. Afterwards you work on the window that has focus.",
 	"input_schema": block{
 		"type":       "object",
 		"properties": block{"keys": block{"type": "array", "items": block{"type": "string"}, "description": "combinations or \"type TEXT\" entries, in order"}},
 		"required":   []string{"keys"},
+	},
+}
+
+// windowTool is the tool definition that the model gets with Options.Manage.
+var windowTool = block{
+	"name":        "window",
+	"description": "Control the human's apps and windows directly, without the app launcher. launch starts an app by its name or command (\"Google Chrome\", \"firefox\") and you then work on its window; focus gives a window focus and you work on it; move sends a window to a workspace without following it; close closes a window; workspace switches to a workspace. Name a window by its app class or a word of its title, as in the open windows list.",
+	"input_schema": block{
+		"type": "object",
+		"properties": block{
+			"action":    block{"type": "string", "enum": []string{"launch", "focus", "move", "close", "workspace"}},
+			"target":    block{"type": "string", "description": "the app to launch, or the window"},
+			"workspace": block{"type": "integer", "description": "with move and workspace"},
+		},
+		"required": []string{"action"},
+	},
+}
+
+// clipboardTool is the tool definition that the model gets with
+// Options.Clipboard.
+var clipboardTool = block{
+	"name":        "clipboard",
+	"description": "Read the human's clipboard, or write text to it. To put long text into a field, write it here and press ctrl+v: that is faster and safer than typing.",
+	"input_schema": block{
+		"type":       "object",
+		"properties": block{"text": block{"type": "string", "description": "text to write; leave out to read"}},
+	},
+}
+
+// waitTool is the tool definition of wait_loaded.
+var waitTool = block{
+	"name":        "wait_loaded",
+	"description": "Wait until the window stops changing, such as a page that loads, and return the screen. Use it after a navigation or a launch, before you read or click.",
+	"input_schema": block{
+		"type":       "object",
+		"properties": block{"seconds": block{"type": "number", "description": "most time to wait, default 10"}},
 	},
 }
 
@@ -137,6 +187,17 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	if o.Hotkey != nil {
 		tools = append([]block{hotkeyTool}, tools...)
 	}
+	if o.Manage != nil {
+		tools = append([]block{windowTool}, tools...)
+	}
+	if o.Clipboard != nil {
+		tools = append([]block{clipboardTool}, tools...)
+	}
+	tools = append([]block{waitTool}, tools...)
+	if o.seen == nil {
+		o.seen = new(string)
+	}
+	*o.seen = view
 	mem, id := o.Memory, 0
 	if mem != nil {
 		tools = append([]block{forgetTool}, tools...)
@@ -204,7 +265,32 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": content, "is_error": isErr})
 					continue
 				}
-				content, isErr := call(ctx, cs, o, fmt.Sprint(b["name"]), args)
+				var content []block
+				var isErr bool
+				switch b["name"] {
+				case "window":
+					if o.Manage == nil {
+						content, isErr = call(ctx, cs, o, "window", args)
+						break
+					}
+					content, isErr = manage(ctx, cs, &o, args)
+				case "clipboard":
+					content, isErr = clipboard(o, args)
+				case "wait_loaded":
+					logCall(o.Log, "wait_loaded", args)
+					sec, _ := args["seconds"].(float64)
+					if sec <= 0 {
+						sec = 10
+					}
+					view, done := waitLoaded(ctx, cs, o, time.Duration(sec*float64(time.Second)))
+					note := "The window stopped changing."
+					if !done {
+						note = "The window still changes."
+					}
+					content = []block{{"type": "text", "text": note + "\nScreen now:\n" + view}}
+				default:
+					content, isErr = call(ctx, cs, o, fmt.Sprint(b["name"]), args)
+				}
 				results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": content, "is_error": isErr})
 			}
 		}
@@ -223,9 +309,35 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	return "", st, fmt.Errorf("no answer after %d model calls", o.MaxTurns)
 }
 
-// look returns the mixed text view of the screen.
+// look returns the text view of the screen: the tree alone for a browser
+// page with a real tree, else the tree with OCR text.
 func look(ctx context.Context, cs Session, o Options) (string, error) {
-	args := map[string]any{"screen": o.Screen, "source": "mixed"}
+	if o.Browser != nil && o.Browser(o.Window) {
+		if v, err := lookAt(ctx, cs, o, "atspi"); err == nil && nodes(v) >= 30 {
+			if o.seen != nil {
+				*o.seen = v
+			}
+			return v, nil
+		}
+	}
+	return lookAt(ctx, cs, o, "mixed")
+}
+
+var nodesRe = regexp.MustCompile(`\bnodes=(\d+)`)
+
+// nodes returns the element count of a view.
+func nodes(view string) int {
+	m := nodesRe.FindStringSubmatch(view)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// lookAt returns the text view of the screen from source.
+func lookAt(ctx context.Context, cs Session, o Options, source string) (string, error) {
+	args := map[string]any{"screen": o.Screen, "source": source}
 	if o.Window != "" {
 		args["window"] = o.Window
 	}
@@ -237,7 +349,118 @@ func look(ctx context.Context, cs Session, o Options) (string, error) {
 	if res.IsError {
 		return "", fmt.Errorf("snapshot: %s", text)
 	}
+	if o.seen != nil && source == "mixed" {
+		*o.seen = text
+	}
 	return text, nil
+}
+
+// waitLoaded reads the screen until two views in a row match, or max
+// passes. It returns the mixed view and whether it settled. It compares the
+// accessibility tree, which reads in about 0.1 s; OCR takes seconds and
+// varies, so only a window without a tree is compared with OCR.
+func waitLoaded(ctx context.Context, cs Session, o Options, max time.Duration) (string, bool) {
+	source := "atspi"
+	last, err := lookAt(ctx, cs, o, source)
+	if err != nil || strings.Contains(last, " nodes=0 ") {
+		source = "mixed"
+		last, err = lookAt(ctx, cs, o, source)
+	}
+	settled := false
+	for end := time.Now().Add(max); !settled && time.Now().Before(end) && ctx.Err() == nil; {
+		time.Sleep(400 * time.Millisecond)
+		now, err2 := lookAt(ctx, cs, o, source)
+		settled = err == nil && err2 == nil && body(now) == body(last)
+		last, err = now, err2
+	}
+	view, err := look(ctx, cs, o)
+	if err != nil {
+		return err.Error(), false
+	}
+	return view, settled
+}
+
+// body drops the first line of a view, "rev: N", which counts the reads.
+func body(view string) string {
+	if strings.HasPrefix(view, "rev:") {
+		_, view, _ = strings.Cut(view, "\n")
+	}
+	return view
+}
+
+var viewLine = regexp.MustCompile(`(?m)^\s*\[([eo]\d+)\] (\S+) "([^"]*)"`)
+var refArg = regexp.MustCompile(`\bref=([eo]\d+)\b`)
+
+// relocate replaces each ref=e12 in steps by the role and name that the
+// ref had in view, so that a step finds its element again after the page
+// changed. A ref without a name in view stays.
+func relocate(steps, view string) string {
+	found := map[string][2]string{}
+	for _, m := range viewLine.FindAllStringSubmatch(view, -1) {
+		if m[3] != "" && !strings.Contains(m[3], `"`) {
+			found[m[1]] = [2]string{m[2], m[3]}
+		}
+	}
+	return refArg.ReplaceAllStringFunc(steps, func(r string) string {
+		f, ok := found[strings.TrimPrefix(r, "ref=")]
+		if !ok {
+			return r
+		}
+		if strings.HasPrefix(r, "ref=o") { // OCR text has no real role
+			return fmt.Sprintf("name=%q", f[1])
+		}
+		return fmt.Sprintf("role=%s name=%q", f[0], f[1])
+	})
+}
+
+// stale reports whether a failed steps call failed because the window
+// changed under it, such as a page that still loads.
+func stale(text string) bool {
+	return strings.Contains(text, "no AT-SPI window") || strings.Contains(text, "unknown ref") || strings.Contains(text, "stale_ref")
+}
+
+// manage runs the window tool and moves the work to the window it returns.
+func manage(ctx context.Context, cs Session, o *Options, args map[string]any) ([]block, bool) {
+	logCall(o.Log, "window", args)
+	action, _ := args["action"].(string)
+	target, _ := args["target"].(string)
+	ws, _ := args["workspace"].(float64)
+	if err := o.Overlay.Acquire(ctx); err != nil {
+		return []block{{"type": "text", "text": err.Error()}}, true
+	}
+	o.Overlay.Say(plain("window " + action + " " + target))
+	focus, summary, err := o.Manage(action, target, int(ws))
+	o.Overlay.Release()
+	if err != nil {
+		return []block{{"type": "text", "text": err.Error()}}, true
+	}
+	if focus != "" {
+		o.Window = focus
+	}
+	view, err := look(ctx, cs, *o)
+	if err != nil {
+		view = err.Error()
+	}
+	return []block{{"type": "text", "text": summary + "\nScreen now:\n" + view}}, false
+}
+
+// clipboard runs the clipboard tool.
+func clipboard(o Options, args map[string]any) ([]block, bool) {
+	var text *string
+	if t, ok := args["text"].(string); ok {
+		text = &t
+		logCall(o.Log, "clipboard", map[string]any{"write": len(t)})
+	} else {
+		logCall(o.Log, "clipboard", map[string]any{"read": true})
+	}
+	got, err := o.Clipboard(text)
+	if err != nil {
+		return []block{{"type": "text", "text": err.Error()}}, true
+	}
+	if text != nil {
+		return []block{{"type": "text", "text": "Written. Press ctrl+v to paste it."}}, false
+	}
+	return []block{{"type": "text", "text": "Clipboard:\n" + got}}, false
 }
 
 // hotkey presses desktop keys, moves the work to the focused window and
@@ -284,6 +507,10 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 	}
 	if (name == "steps" || name == "snapshot") && args["source"] == nil {
 		args["source"] = "mixed"
+		// the view came from the tree alone: steps need no OCR either
+		if o.seen != nil && strings.Contains(*o.seen, "source=atspi nodes=") && !strings.Contains(fmt.Sprint(args["steps"]), "ref=o") {
+			args["source"] = "atspi"
+		}
 	}
 	logCall(o.Log, name, args)
 	if name == "steps" || name == "click" {
@@ -335,6 +562,28 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 	}
 	if res.IsError {
 		fmt.Fprintln(o.Log, "  "+firstLine(resultText(res)))
+	}
+	if name == "steps" && res.IsError && stale(resultText(res)) && o.seen != nil {
+		// the page changed under the step: wait for it, find the
+		// elements again by role and name, and try once more
+		seen := *o.seen
+		waitLoaded(ctx, cs, o, 3*time.Second)
+		args["steps"] = relocate(fmt.Sprint(args["steps"]), seen)
+		fmt.Fprintf(o.Log, "  retry: %s\n", args["steps"])
+		if res2, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args}); err == nil {
+			res, out = res2, nil
+			for _, c := range res.Content {
+				if c, ok := c.(*mcp.TextContent); ok {
+					out = append(out, block{"type": "text", "text": c.Text})
+				}
+			}
+			if res.IsError {
+				fmt.Fprintln(o.Log, "  "+firstLine(resultText(res)))
+			}
+		}
+	}
+	if name == "snapshot" && !res.IsError && o.seen != nil {
+		*o.seen = resultText(res)
 	}
 	if name == "steps" {
 		if view, err := look(ctx, cs, o); err == nil {
@@ -509,6 +758,19 @@ func plain(step string) string {
 			return "Typing " + q[len(q)-1][1]
 		}
 		return "Typing"
+	case "window":
+		action, target, _ := strings.Cut(rest, " ")
+		switch action {
+		case "launch":
+			return "Opening " + target
+		case "focus":
+			return "Switching to " + target
+		case "move":
+			return "Moving " + target
+		case "close":
+			return "Closing " + target
+		}
+		return "Switching workspace"
 	case "key":
 		if t, ok := strings.CutPrefix(rest, "type "); ok { // a hotkey entry
 			return "Typing " + t

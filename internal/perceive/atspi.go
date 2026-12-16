@@ -897,3 +897,24 @@ func A11yBusOK(ctx context.Context) error {
 	}
 	return conn.Close()
 }
+
+// EnableA11y turns on the session's accessibility switch
+// (org.a11y.Status.IsEnabled), which Firefox and Chrome read when they
+// start: without it they show no page tree. It reports whether the switch
+// was off.
+func EnableA11y(ctx context.Context) (bool, error) {
+	sess, err := dbus.ConnectSessionBus(dbus.WithContext(ctx))
+	if err != nil {
+		return false, err
+	}
+	defer sess.Close()
+	obj := sess.Object("org.a11y.Bus", "/org/a11y/bus")
+	v, err := obj.GetProperty("org.a11y.Status.IsEnabled")
+	if err != nil {
+		return false, err
+	}
+	if on, _ := v.Value().(bool); on {
+		return false, nil
+	}
+	return true, obj.SetProperty("org.a11y.Status.IsEnabled", dbus.MakeVariant(true))
+}

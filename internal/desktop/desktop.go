@@ -269,6 +269,14 @@ func (d Desktop) Key(addr string, combos []string) error {
 	return d.send(addr, keys)
 }
 
+// Close asks a window to close, as the close shortcut does.
+func (d Desktop) Close(addr string) error {
+	if err := d.ready(addr); err != nil {
+		return err
+	}
+	return d.command(d.D.CloseWindowCmd(addr))
+}
+
 var envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Launch runs argv on the desktop through the driver's Exec, on workspace
