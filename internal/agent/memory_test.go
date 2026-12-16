@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -89,5 +90,22 @@ func TestMemoryClosesFailedTask(t *testing.T) {
 	raw, _ := json.Marshal(msgs[len(msgs)-1])
 	if msgs[len(msgs)-1]["role"] != "assistant" || !strings.Contains(string(raw), "The task ended") {
 		t.Fatalf("task does not end with an assistant note: %s", raw)
+	}
+}
+
+func TestMemoryKeepsNoImages(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "context.json")
+	m, err := LoadMemory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := m.begin([]block{{"role": "user", "content": []block{{"type": "text", "text": "task"}}}})
+	m.set(id, []block{{"role": "user", "content": []block{{"type": "tool_result", "content": []block{{"type": "image", "source": block{"data": "SECRETPIXELS"}}}}}}})
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "SECRETPIXELS") || !strings.Contains(string(raw), "not kept") {
+		t.Fatalf("image reached the disk:\n%s", raw)
 	}
 }

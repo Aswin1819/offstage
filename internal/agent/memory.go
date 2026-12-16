@@ -72,7 +72,15 @@ func (m *Memory) Save() error {
 	if m == nil {
 		return nil
 	}
-	data, err := json.MarshalIndent(m, "", " ")
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(noImages(v), "", " ")
 	if err != nil {
 		return err
 	}
@@ -199,3 +207,22 @@ var forgetTool = block{
 
 const memoryPrompt = `
 You keep a memory of earlier tasks with the human; each starts with [task N]. Use it to understand follow-ups such as "reply to him too". The memory costs tokens on every call, so call forget for earlier tasks that do not help with the current one.`
+
+// noImages replaces each image block by a short text, so that no screenshot
+// reaches the disk: the file keeps only text.
+func noImages(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		if v["type"] == "image" {
+			return map[string]any{"type": "text", "text": "[screenshot, not kept]"}
+		}
+		for k, x := range v {
+			v[k] = noImages(x)
+		}
+	case []any:
+		for i, x := range v {
+			v[i] = noImages(x)
+		}
+	}
+	return v
+}

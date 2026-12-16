@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/hexadecimil/offstage/internal/agent"
+	"github.com/hexadecimil/offstage/internal/config"
 	"github.com/hexadecimil/offstage/internal/desktop"
+	"github.com/hexadecimil/offstage/internal/guard"
 	"github.com/hexadecimil/offstage/internal/hypr"
 	"github.com/hexadecimil/offstage/internal/mcpserver"
 	"github.com/hexadecimil/offstage/internal/perceive"
@@ -245,6 +247,15 @@ func desktopContext(o *agent.Options) {
 	}
 	o.Windows, _, _ = windowList(d)
 	o.Hotkey = func(keys []string) (string, string, error) {
+		var combos []string
+		for _, k := range keys {
+			if !strings.HasPrefix(k, "type ") {
+				combos = append(combos, k)
+			}
+		}
+		if err := allowed(o, combos); err != nil {
+			return "", "", err
+		}
 		before, focus, _ := windowList(d)
 		if err := d.Hotkey(keys); err != nil {
 			return "", "", err
@@ -262,7 +273,14 @@ func desktopContext(o *agent.Options) {
 		}
 		return focus.Address, fmt.Sprintf("Pressed. Focused window: %s: %s (workspace %s)\nOpen windows:\n%s%s", focus.Class, focus.Title, focus.Workspace.Name, list, menus(d)), nil
 	}
-	o.Manage = func(action, target string, ws int) (string, string, error) { return manage(d, action, target, ws) }
+	o.Manage = func(action, target string, ws int) (string, string, error) {
+		if action == "close" {
+			if err := allowed(o, []string{"Alt+F4"}); err != nil { // closing is what Alt+F4 does
+				return "", "", err
+			}
+		}
+		return manage(d, action, target, ws)
+	}
 	o.Clipboard = clipboard
 	o.Browser = func(addr string) bool {
 		wins, _ := d.Windows()
@@ -284,6 +302,20 @@ func isBrowser(class string) bool {
 		}
 	}
 	return false
+}
+
+// allowed checks key combinations against the [guard] of the configuration,
+// as the MCP tools do. A blocked action asks the human; no answer denies.
+func allowed(o *agent.Options, combos []string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	err = guard.New(cfg.Guard).Check(guard.Action{Desktop: true, Keys: combos}, "")
+	if err == nil || (o.Ask != nil && o.Ask(err.Error())) {
+		return nil
+	}
+	return fmt.Errorf("the human denied this action, do not retry it: %v", err)
 }
 
 // settle waits until no window moves: a new window slides and resizes the

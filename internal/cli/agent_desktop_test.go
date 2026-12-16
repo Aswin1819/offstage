@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"github.com/hexadecimil/offstage/internal/agent"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,5 +46,21 @@ func TestClipboardLive(t *testing.T) {
 	got, err := clipboard(nil)
 	if err != nil || got != text {
 		t.Fatalf("read %q, %v", got, err)
+	}
+}
+
+func TestHotkeyGuardAsks(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // the default guard blocks Alt+F4
+	asked := 0
+	o := &agent.Options{Ask: func(string) bool { asked++; return false }}
+	if err := allowed(o, []string{"ctrl+l"}); err != nil || asked != 0 {
+		t.Fatalf("ctrl+l: %v, asked %d", err, asked)
+	}
+	if err := allowed(o, []string{"alt+f4"}); err == nil || asked != 1 {
+		t.Fatalf("alt+f4 denied: %v, asked %d", err, asked)
+	}
+	o.Ask = func(string) bool { return true }
+	if err := allowed(o, []string{"alt+f4"}); err != nil {
+		t.Fatalf("alt+f4 allowed: %v", err)
 	}
 }
