@@ -98,6 +98,12 @@ func (o *Overlay) Click(x, y float64) {
 	o.send(map[string]any{"click": []float64{x, y}})
 }
 
+// Mark draws a circle or an arrow at the global point x,y, with an
+// optional label, for a few seconds.
+func (o *Overlay) Mark(x, y float64, shape, label string) {
+	o.send(map[string]any{"mark": map[string]any{"at": []float64{x, y}, "shape": shape, "label": label}})
+}
+
 // Ask shows the approval card and waits for Allow or Deny. Stop denies.
 func (o *Overlay) Ask(q string) bool {
 	o.send(map[string]any{"ask": q})

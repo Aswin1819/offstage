@@ -39,7 +39,8 @@ func TestOverlayProtocol(t *testing.T) {
 	<-accepted
 	ov.Click(10, 20)
 	ov.Say("hi")
-	for _, want := range []string{`{"cursor":[10,20]}`, `{"click":[10,20]}`, `{"say":"hi"}`} {
+	ov.Mark(5, 6, "arrow", "Save")
+	for _, want := range []string{`{"cursor":[10,20]}`, `{"click":[10,20]}`, `{"say":"hi"}`, `{"mark":{"at":[5,6],"label":"Save","shape":"arrow"}}`} {
 		if got := <-lines; got != want {
 			t.Fatalf("line %q, want %q", got, want)
 		}
