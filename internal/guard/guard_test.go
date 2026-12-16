@@ -144,3 +144,15 @@ func TestAllowlistBlocksAnAgentScreenAction(t *testing.T) {
 		t.Errorf("no allowlist: %v", err)
 	}
 }
+
+func TestRiskyWordsMatchWholeWords(t *testing.T) {
+	p := policy(nil)
+	for _, l := range []string{"Send", "Send message", "Post", "Submit application", "Pay now"} {
+		blocked(t, p.Check(Action{Desktop: true, Label: l}, ""))
+	}
+	for _, l := range []string{"Posts", "Sender", "PayPal", "Payments", "Postal code"} {
+		if err := p.Check(Action{Desktop: true, Label: l}, ""); err != nil {
+			t.Errorf("%q: %v", l, err)
+		}
+	}
+}

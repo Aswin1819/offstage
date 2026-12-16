@@ -41,8 +41,11 @@ func New(g config.Guard) Policy {
 	var words []string
 	for _, k := range g.Keywords {
 		// A final "e" is optional, so "delete" also matches "deleting" and "removing".
+		// A final "$" means the whole word: "post$" matches "Post" but not "Posts".
 		w := strings.TrimSpace(k)
-		if stem, ok := strings.CutSuffix(w, "e"); ok && stem != "" {
+		if whole, ok := strings.CutSuffix(w, "$"); ok && whole != "" {
+			words = append(words, regexp.QuoteMeta(whole)+`\b`)
+		} else if stem, ok := strings.CutSuffix(w, "e"); ok && stem != "" {
 			words = append(words, regexp.QuoteMeta(stem)+"e?")
 		} else {
 			words = append(words, regexp.QuoteMeta(w))

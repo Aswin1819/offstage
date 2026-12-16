@@ -155,7 +155,7 @@ func Default() Config {
 		AudioEnabled: true,
 		Guard: Guard{
 			Enabled:  "desktop",
-			Keywords: []string{"delete", "remove", "erase", "format", "uninstall", "close all", "quit", "shut down"},
+			Keywords: []string{"delete", "remove", "erase", "format", "uninstall", "close all", "quit", "shut down", "send$", "submit$", "post$", "pay$"},
 			Combos:   []string{"Ctrl+W", "Ctrl+Q", "Alt+F4"},
 		},
 		Report: Report{URL: "https://beta.mrwick.dev", AgentRule: true},
