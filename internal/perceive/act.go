@@ -172,7 +172,7 @@ func act(ctx context.Context, in inputter, src Source, t *Table, op ActOp) (Diff
 			// OCR has no focus state: click, then type. Other sources click once
 			// more, at a fresh stable centre, when the field does not report focused.
 			// The second click passes the same guards as the first.
-			if err = click(); err == nil && src.Name() != "ocr" && !waitFocus(ctx, src, n.Key) {
+			if err = click(); err == nil && !isOCRKey(n.Key) && !waitFocus(ctx, src, n.Key) {
 				if n, _, err = aim(ctx, src, n, op.Op); err == nil {
 					if err = click(); err == nil {
 						waitFocus(ctx, src, n.Key)
@@ -272,7 +272,7 @@ func aim(ctx context.Context, src Source, n Node, op string) (Node, bool, error)
 		switch {
 		case err == nil && !r.Offscreen:
 			n = r
-		case src.Name() == "atspi" && op == "click":
+		case strings.HasPrefix(src.Name(), "atspi") && !isOCRKey(n.Key) && op == "click":
 			return n, true, nil // DoAction needs no coordinates
 		case err != nil:
 			return n, false, err
@@ -297,7 +297,7 @@ func aim(ctx context.Context, src Source, n Node, op string) (Node, bool, error)
 // no successful read holds n, it returns the last non-stale read error,
 // else stale_ref: the node vanished and must not be clicked.
 func stable(ctx context.Context, src Source, n Node) (Node, error) {
-	if src.Name() == "ocr" {
+	if isOCRKey(n.Key) {
 		return n, nil
 	}
 	seen := false
