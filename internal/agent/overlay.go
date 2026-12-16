@@ -116,6 +116,19 @@ func (o *Overlay) Ask(q string) bool {
 	}
 }
 
+// Countdown shows the card with a 3 s countdown: the action runs when
+// the time is up, unless the human cancels it. Stop cancels it too.
+func (o *Overlay) Countdown(q string) bool {
+	o.send(map[string]any{"ask": q, "countdown": 3})
+	select {
+	case yes := <-o.answers:
+		return yes
+	case <-o.Stopped:
+		o.signalStop()
+		return false
+	}
+}
+
 // Glide is how long the overlay's cursor takes to reach a point.
 const Glide = 700 * time.Millisecond
 

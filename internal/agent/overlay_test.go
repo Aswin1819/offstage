@@ -48,6 +48,14 @@ func TestOverlayProtocol(t *testing.T) {
 	if !ov.Ask("Delete?") {
 		t.Fatal("Ask = false, want the overlay's yes")
 	}
+	go func() { conn.Write([]byte("{\"answer\":\"no\"}\n")) }()
+	if ov.Countdown("Send?") {
+		t.Fatal("Countdown = true, want the overlay's no")
+	}
+	<-lines // the Delete? ask
+	if got := <-lines; got != `{"ask":"Send?","countdown":3}` {
+		t.Fatalf("line %q", got)
+	}
 	conn.Write([]byte("{\"stop\":true}\n"))
 	select {
 	case <-ov.Stopped:

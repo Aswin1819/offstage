@@ -159,7 +159,7 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 			select {
 			case task := <-ov.Tasks:
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: turns,
-					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Ask, Overlay: ov, More: moreSpeech(e, ov)}, timeout, memPath)
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov)}, timeout, memPath)
 			case <-ov.Done:
 				break tasks
 			}
