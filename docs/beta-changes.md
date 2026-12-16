@@ -6,6 +6,27 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.5 (2026-12-17)
+
+- Bare v0.1.41 rolls out with this build (Linux and Windows). Fix
+  (OFS-109): Bare now draws Malayalam text with a built-in Noto Sans
+  Malayalam face and shapes its clusters. Malayalam labels and buttons no
+  longer render as blank space in screenshots. Bare still does not load web
+  fonts, so `document.fonts` stays empty. Retest: take a screenshot of a
+  page with Malayalam text.
+- New: `snapshot` and `steps` take `source: mixed`. It reads the
+  accessibility tree and adds OCR text that the tree does not name, such as
+  file names in a file manager icon view. OCR text gets `o<n>` refs that
+  `act` can click. Tested on Linux. Retest: snapshot a file manager icon
+  view with `source: mixed`.
+- New: op `open` for `act` and `steps` clicks, then presses Return. A
+  `steps` locator such as `name="beta"` now also finds OCR text with the
+  mixed source, and waits up to `timeout_ms` for it to appear. Tested on
+  Linux. Retest: open a folder by name in one `steps` call.
+- New (Linux, experimental): `offstage agent -screen NAME "task"` gives a
+  task to a Claude model that works on one screen. It needs
+  `ANTHROPIC_API_KEY`. You can skip this one.
+
 ## v0.11.5-beta.4 (2026-12-16)
 
 - Bare v0.1.40 rolls out with this build (Linux and Windows). Fix (OFS-107):
