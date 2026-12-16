@@ -1,0 +1,119 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type toolIn struct {
+	Screen string `json:"screen"`
+	Source string `json:"source,omitempty"`
+	Steps  string `json:"steps,omitempty"`
+	Ack    string `json:"ack,omitempty"`
+}
+
+// fakeTools serves the agent's tools. steps is blocked by the guard until it
+// gets an ack when guarded is set.
+func fakeTools(t *testing.T, guarded bool, calls *[]toolIn) Session {
+	t.Helper()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "fake"}, nil)
+	for _, name := range Tools {
+		mcp.AddTool(srv, &mcp.Tool{Name: name, Description: name}, func(_ context.Context, _ *mcp.CallToolRequest, in toolIn) (*mcp.CallToolResult, any, error) {
+			*calls = append(*calls, in)
+			text := "ok"
+			switch {
+			case name == "snapshot":
+				text = `[o1] text "beta" (10,10)`
+			case name == "steps" && guarded && in.Ack == "":
+				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "ack_required: Delete"}}}, nil, nil
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+		})
+	}
+	ct, st := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "c"}, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return cs
+}
+
+// fakeModel answers a steps call first, then a text answer. It keeps the
+// request bodies.
+func fakeModel(t *testing.T, bodies *[]map[string]any) *httptest.Server {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		*bodies = append(*bodies, body)
+		out := `{"content":[{"type":"tool_use","id":"t1","name":"steps","input":{"steps":"open name=\"beta\""}}],"usage":{"input_tokens":10,"output_tokens":5}}`
+		if len(*bodies) > 1 {
+			out = `{"content":[{"type":"text","text":"Opened beta."}],"usage":{"input_tokens":3,"cache_read_input_tokens":20,"output_tokens":4}}`
+		}
+		_, _ = w.Write([]byte(out))
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestRunStepsThenAnswer(t *testing.T) {
+	var calls []toolIn
+	var bodies []map[string]any
+	api := fakeModel(t, &bodies)
+	answer, st, err := Run(context.Background(), fakeTools(t, false, &calls), "open beta",
+		Options{Screen: "hc-x", Model: "sonnet", MaxTurns: 5, BaseURL: api.URL, Key: "k", Log: io.Discard})
+	if err != nil || answer != "Opened beta." {
+		t.Fatalf("answer %q, err %v", answer, err)
+	}
+	if st.Turns != 2 || st.InputTokens != 33 || st.OutputTokens != 9 {
+		t.Fatalf("stats %+v", st)
+	}
+	// snapshot, steps, snapshot after steps
+	if len(calls) != 3 || calls[1].Screen != "hc-x" || calls[1].Source != "mixed" || calls[1].Steps != `open name="beta"` {
+		t.Fatalf("calls %+v", calls)
+	}
+	if bodies[0]["model"] != "claude-sonnet-5-5" {
+		t.Fatalf("model %v", bodies[0]["model"])
+	}
+	for _, tool := range bodies[0]["tools"].([]any) {
+		props := tool.(map[string]any)["input_schema"].(map[string]any)["properties"].(map[string]any)
+		if _, ok := props["screen"]; ok {
+			t.Fatalf("tool %v shows screen", tool)
+		}
+	}
+	second, _ := json.Marshal(bodies[1]["messages"])
+	if !strings.Contains(string(second), `Screen now:\n[o1] text \"beta\"`) {
+		t.Fatalf("steps result has no text view: %s", second)
+	}
+}
+
+func TestRunGuardAsks(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		var calls []toolIn
+		var bodies []map[string]any
+		api := fakeModel(t, &bodies)
+		asked := 0
+		_, _, err := Run(context.Background(), fakeTools(t, true, &calls), "delete it",
+			Options{Screen: "hc-x", Model: "haiku", MaxTurns: 5, BaseURL: api.URL, Key: "k", Log: io.Discard,
+				Ask: func(string) bool { asked++; return allow }})
+		if err != nil || asked != 1 {
+			t.Fatalf("allow=%v: asked %d, err %v", allow, asked, err)
+		}
+		acked := calls[len(calls)-1].Ack != "" || (len(calls) > 2 && calls[2].Ack != "")
+		if acked != allow {
+			t.Fatalf("allow=%v: calls %+v", allow, calls)
+		}
+	}
+}

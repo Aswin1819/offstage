@@ -226,3 +226,18 @@ func TestParseStepOpen(t *testing.T) {
 		t.Fatalf("step %+v, err %v", st, err)
 	}
 }
+
+func TestStepsWaitForLocator(t *testing.T) {
+	env, src, calls := newStepEnv(t, button("open", "Open"))
+	src.onRead = func(reads int, add func(perceive.Node)) {
+		if reads == 4 {
+			add(button("next", "Next"))
+		}
+	}
+	if why := runScript(t, env, "click name=\"Open\"\nclick name=\"Next\"", time.Second); why != "" {
+		t.Fatalf("failed: %s", why)
+	}
+	if len(*calls) != 2 {
+		t.Fatalf("%d actions ran, want 2", len(*calls))
+	}
+}

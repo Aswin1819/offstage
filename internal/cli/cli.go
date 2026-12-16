@@ -67,6 +67,7 @@ func init() {
 		{"checkpoint", "store a named frame of a screen, or compare it across two runs (capture, compare)", runCheckpoint, false},
 		{"snapshot", "list the elements of a screen as text with refs", runSnapshot, false},
 		{"act", "act on an element by its ref (re-reads the screen first)", runAct, false},
+		{"agent", "give a task to a Claude model that works on one screen", runAgent, false},
 		{"find", "find elements by name or value, optionally waiting", runFind, false},
 		{"show", "switch to the workspace of a screen's mirror", runShow, false},
 		{"desktop", "act on the human's own windows (not silent)", runDesktop, false},
