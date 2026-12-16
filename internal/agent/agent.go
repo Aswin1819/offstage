@@ -67,10 +67,10 @@ type Options struct {
 // hotkeyTool is the tool definition that the model gets with Options.Hotkey.
 var hotkeyTool = block{
 	"name":        "hotkey",
-	"description": "Press key combinations on the desktop as the human would, so that the desktop's own shortcuts run: switch workspace, launch an app, move or close a window. Use steps key for keys inside the window. Afterwards you work on the window that has focus.",
+	"description": "Press keys on the desktop as the human would, so that the desktop's own shortcuts run: switch workspace, open the app launcher, move or close a window. An entry \"type TEXT\" types TEXT where the keyboard focus is, such as an open launcher, which the screen view does not show. Example: [\"alt+d\", \"type google chrome\", \"Return\"]. Use steps for work inside the window. Afterwards you work on the window that has focus.",
 	"input_schema": block{
 		"type":       "object",
-		"properties": block{"keys": block{"type": "array", "items": block{"type": "string"}, "description": "combinations in order, such as alt+shift+3"}},
+		"properties": block{"keys": block{"type": "array", "items": block{"type": "string"}, "description": "combinations or \"type TEXT\" entries, in order"}},
 		"required":   []string{"keys"},
 	},
 }

@@ -229,17 +229,55 @@ func desktopContext(o *agent.Options) {
 		}
 		// a launched app needs a moment for its window: wait for a change
 		list, now, err := windowList(d)
-		for end := time.Now().Add(3 * time.Second); err == nil && list == before && now.Address == focus.Address && time.Now().Before(end); {
+		for end := time.Now().Add(5 * time.Second); err == nil && list == before && now.Address == focus.Address && time.Now().Before(end); {
 			time.Sleep(100 * time.Millisecond)
 			list, now, err = windowList(d)
 		}
-		time.Sleep(300 * time.Millisecond) // the window settles: title, focus
+		// a new window slides and resizes the others: wait until no window moves,
+		// or the text view gets old coordinates
+		geom := func() string {
+			wins, _ := d.Windows()
+			return fmt.Sprint(wins)
+		}
+		for last, end := geom(), time.Now().Add(2*time.Second); time.Now().Before(end); {
+			time.Sleep(150 * time.Millisecond)
+			now := geom()
+			if now == last {
+				break
+			}
+			last = now
+		}
 		list, focus, err = windowList(d)
 		if err != nil {
 			return "", "", err
 		}
-		return focus.Address, fmt.Sprintf("Pressed. Focused window: %s: %s (workspace %s)\nOpen windows:\n%s", focus.Class, focus.Title, focus.Workspace.Name, list), nil
+		return focus.Address, fmt.Sprintf("Pressed. Focused window: %s: %s (workspace %s)\nOpen windows:\n%s%s", focus.Class, focus.Title, focus.Workspace.Name, list, menus(d)), nil
 	}
+}
+
+// menus names the surfaces on Hyprland's overlay layer, such as an app
+// launcher: the screen view shows only windows.
+func menus(d desktop.Desktop) string {
+	var mons map[string]struct {
+		Levels map[string][]struct {
+			Namespace string `json:"namespace"`
+		} `json:"levels"`
+	}
+	if d.H.RequestJSON("layers", &mons) != nil {
+		return ""
+	}
+	var names []string
+	for _, m := range mons {
+		for _, l := range m.Levels["3"] { // 3 is the overlay layer
+			if l.Namespace != "offstage-overlay" {
+				names = append(names, l.Namespace)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "Open on top (type into it with hotkey): " + strings.Join(names, ", ") + "\n"
 }
 
 // windowList lists the desktop windows, one per line, with their workspace,

@@ -29,7 +29,8 @@ type uinputSetup struct {
 	FFEffectsMax                  uint32
 }
 
-// Hotkey presses key combinations on a new uinput keyboard. Hyprland sees
+// Hotkey presses key combinations on a new uinput keyboard. An entry
+// "type TEXT" types TEXT where the keyboard focus is (US layout). Hyprland sees
 // them as typed on a real keyboard, so the human's own shortcuts run (Key
 // sends to one window and skips them). The keys go to the focused window
 // when no shortcut matches.
@@ -37,13 +38,34 @@ func (d Desktop) Hotkey(combos []string) error {
 	if err := d.session(); err != nil {
 		return err
 	}
-	var all [][]uint16
+	type press struct {
+		codes []uint16
+		pause time.Duration // after the press: a launcher needs a moment to open
+	}
+	var all []press
 	for _, c := range combos {
+		if text, ok := strings.CutPrefix(c, "type "); ok {
+			for _, r := range text {
+				mods, k, err := KeyFor(r)
+				if err != nil {
+					return err
+				}
+				if mods != "" {
+					k = "shift+" + k
+				}
+				codes, err := hotkeyCodes(k)
+				if err != nil {
+					return err
+				}
+				all = append(all, press{codes, 0})
+			}
+			continue
+		}
 		codes, err := hotkeyCodes(c)
 		if err != nil {
 			return err
 		}
-		all = append(all, codes)
+		all = append(all, press{codes, 300 * time.Millisecond})
 	}
 	if out, err := d.H.Request(d.hotkeyRuleCmd()); err != nil || strings.Contains(strings.ToLower(out), "error") {
 		return screen.Errf(screen.CodeHyprland, "", "clear kb_options of %s: %v %s", HotkeyDevice, err, out)
@@ -87,7 +109,7 @@ func (d Desktop) Hotkey(combos []string) error {
 		_, err := f.Write(ev[:])
 		return err
 	}
-	press := func(code uint16, down bool) error {
+	key := func(code uint16, down bool) error {
 		v := int32(0)
 		if down {
 			v = 1
@@ -101,18 +123,18 @@ func (d Desktop) Hotkey(combos []string) error {
 		time.Sleep(15 * time.Millisecond)
 		return nil
 	}
-	for _, codes := range all {
-		for _, c := range codes {
-			if err := press(c, true); err != nil {
+	for _, p := range all {
+		for _, c := range p.codes {
+			if err := key(c, true); err != nil {
 				return screen.Errf(screen.CodeUnsupported, "", "uinput keyboard: %v", err)
 			}
 		}
-		for _, c := range slices.Backward(codes) {
-			if err := press(c, false); err != nil {
+		for _, c := range slices.Backward(p.codes) {
+			if err := key(c, false); err != nil {
 				return screen.Errf(screen.CodeUnsupported, "", "uinput keyboard: %v", err)
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(p.pause)
 	}
 	time.Sleep(100 * time.Millisecond) // let Hyprland read the last release before the device goes
 	return nil
