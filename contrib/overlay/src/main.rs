@@ -11,10 +11,17 @@
 //!   {"say":"text"}     bubble next to the agent cursor ("" hides it)
 //!   {"ask":"text"}     approval card; the reply line is {"answer":"yes"|"no"}
 //!   {"quit":true}
+//!   {"listen":true}    this client takes tasks: the Copilot key opens a
+//!                      text box, Wispr Flow types into it, and the overlay
+//!                      sends {"task":"text"} (see voice.rs)
+//!   {"busy":bool}      with a listener: a task runs; the agent cursor,
+//!                      bubble and Stop pill hide 10 s after it ends
 //! A press on the Stop pill sends {"stop":true} to every client.
-//! The overlay exits after 120 s with no message and no open card.
+//! The overlay exits after 120 s with no message, no open card and no
+//! listener.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::f64::consts::PI;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -28,6 +35,9 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use serde_json::Value;
+use voice::{Action, Gesture};
+
+mod voice;
 
 const TEAL: (f64, f64, f64) = (0.18, 0.83, 0.75);
 const WHITE: (f64, f64, f64) = (1.0, 1.0, 1.0);
@@ -37,10 +47,25 @@ const RED: (f64, f64, f64) = (0.9, 0.35, 0.35);
 const CARD: (f64, f64) = (380.0, 130.0);
 const PILL: (f64, f64) = (84.0, 30.0);
 const IDLE: Duration = Duration::from_secs(120);
+const BOX: (f64, f64) = (560.0, 48.0);
+const BOX_BOTTOM: f64 = 200.0;
+/// Text that stays this long without a change is what Wispr typed.
+const SETTLE: Duration = Duration::from_millis(800);
+/// How long to wait for Wispr to type the text.
+const TRANSCRIBE: Duration = Duration::from_secs(10);
 
 enum Event {
     Client(UnixStream),
     Message(Value, usize),
+    Gone(usize),
+    Key(bool),
+}
+
+/// Wait is the time after listening ends, while Wispr transcribes.
+#[derive(Clone, Copy)]
+struct Wait {
+    since: Instant,
+    discard: bool,
 }
 
 #[derive(Default)]
@@ -57,6 +82,12 @@ struct State {
     size: (f64, f64),
     origin: Option<(f64, f64)>, // global logical position of the overlay's monitor
     region_size: (f64, f64), // size when the input region was last set
+    listeners: HashSet<usize>,
+    busy: bool,
+    shown_until: Option<Instant>, // with a listener and no task: show the agent until then
+    gesture: Option<Gesture>,     // Some while the text box is open
+    wait: Option<Wait>,
+    shown: bool,
 }
 
 impl State {
@@ -65,6 +96,14 @@ impl State {
     }
     fn pill(&self) -> (f64, f64, f64, f64) {
         (self.size.0 - PILL.0 - 24.0, 24.0, PILL.0, PILL.1)
+    }
+    fn text_box(&self) -> (f64, f64, f64, f64) {
+        ((self.size.0 - BOX.0) / 2.0, self.size.1 - BOX.1 - BOX_BOTTOM, BOX.0, BOX.1)
+    }
+    /// show_agent is false when a listener waits for the human: the
+    /// cursor, bubble and pill then stay off the screen.
+    fn show_agent(&self, now: Instant) -> bool {
+        self.listeners.is_empty() || self.busy || self.shown_until.is_some_and(|t| now < t)
     }
     fn send(&mut self, client: usize, line: &str) {
         if let Some(Some(s)) = self.clients.get_mut(client) {
@@ -78,6 +117,7 @@ impl State {
 fn main() -> glib::ExitCode {
     let app = gtk4::Application::builder()
         .application_id("dev.offstage.overlay")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE) // a restart must not hand over to a dying copy
         .build();
     app.connect_activate(build);
     app.run_with_args::<&str>(&[])
@@ -110,6 +150,7 @@ fn serve(tx: mpsc::Sender<Event>) -> std::io::Result<()> {
                         }
                     }
                 }
+                let _ = tx.send(Event::Gone(id));
             });
         }
     });
@@ -127,7 +168,11 @@ fn build(app: &gtk4::Application) {
     win.set_keyboard_mode(KeyboardMode::None);
     win.set_namespace(Some("offstage-overlay"));
     let css = gtk4::CssProvider::new();
-    css.load_from_string("window { background: transparent; }");
+    css.load_from_string(
+        "window { background: transparent; }
+         entry.voice { background: rgba(18,20,26,0.95); color: white; font-size: 16px;
+           border: 2px solid rgb(46,212,191); border-radius: 12px; padding: 0 14px; }",
+    );
     gtk4::style_context_add_provider_for_display(
         &gdk::Display::default().expect("display"),
         &css,
@@ -173,7 +218,38 @@ fn build(app: &gtk4::Application) {
         });
     }
     area.add_controller(press);
-    win.set_child(Some(&area));
+    // the text box that Wispr Flow types the spoken task into
+    let entry = gtk4::Entry::builder()
+        .width_request(BOX.0 as i32)
+        .height_request(BOX.1 as i32)
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::End)
+        .margin_bottom(BOX_BOTTOM as i32)
+        .visible(false)
+        .css_classes(["voice"])
+        .build();
+    let changed = Rc::new(Cell::new(None::<Instant>));
+    let request = Rc::new(Cell::new(None::<bool>)); // Some(true): send now (Enter); Some(false): close (Esc)
+    {
+        let changed = changed.clone();
+        entry.connect_changed(move |_| changed.set(Some(Instant::now())));
+        let enter = request.clone();
+        entry.connect_activate(move |_| enter.set(Some(true)));
+        let keys = gtk4::EventControllerKey::new();
+        let esc = request.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                esc.set(Some(false));
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        entry.add_controller(keys);
+    }
+    let root = gtk4::Overlay::new();
+    root.set_child(Some(&area));
+    root.add_overlay(&entry);
+    win.set_child(Some(&root));
     {
         let state = state.clone();
         win.connect_map(move |w| input_region(w, &state.borrow()));
@@ -181,6 +257,8 @@ fn build(app: &gtk4::Application) {
     win.present();
 
     let (tx, rx) = mpsc::channel();
+    let key_tx = tx.clone();
+    let mut ptt: Option<voice::Ptt> = None;
     if let Err(e) = serve(tx) {
         eprintln!("offstage-overlay: {}: {e}", socket_path());
         app.quit();
@@ -200,7 +278,35 @@ fn build(app: &gtk4::Application) {
             last = Instant::now();
             match ev {
                 Event::Client(c) => s.clients.push(Some(c)),
+                Event::Gone(id) => {
+                    s.listeners.remove(&id);
+                }
+                Event::Key(down) => {
+                    if s.listeners.is_empty() || (down && s.gesture.is_none() && voice::locked()) {
+                        continue; // never talk to the agent from the lock screen
+                    }
+                    let (g, a) = s.gesture.unwrap_or(Gesture::Idle).key(down, Instant::now());
+                    voice_action(&mut s, g, a, &entry, &win, ptt.as_mut());
+                    region = true;
+                }
                 Event::Message(m, id) => {
+                    if m["listen"].as_bool() == Some(true) && s.listeners.insert(id) && ptt.is_none() {
+                        match voice::Ptt::new() {
+                            Ok(p) => ptt = Some(p),
+                            Err(e) => s.bubble = format!("No push-to-talk key: /dev/uinput: {e}"),
+                        }
+                        let tx = key_tx.clone();
+                        if voice::watch(move |down| {
+                            let _ = tx.send(Event::Key(down));
+                        }) == 0
+                        {
+                            s.bubble = "No keyboard has the Copilot key.".into();
+                        }
+                    }
+                    if let Some(b) = m["busy"].as_bool() {
+                        s.busy = b;
+                        s.shown_until = (!b).then(|| Instant::now() + Duration::from_secs(10));
+                    }
                     let o = s.origin.unwrap_or_default();
                     let point = |v: &Value| point(v).map(|(x, y)| (x - o.0, y - o.1));
                     if let Some((x, y)) = point(&m["cursor"]) {
@@ -224,6 +330,45 @@ fn build(app: &gtk4::Application) {
                 }
             }
         }
+        // voice: end a lone tap, then take Wispr's text
+        if let Some(g) = s.gesture {
+            let (g, a) = g.tick(Instant::now());
+            if a != Action::None {
+                voice_action(&mut s, g, a, &entry, &win, ptt.as_mut());
+                region = true;
+            }
+        }
+        let text = entry.text().trim().to_string();
+        let settled = changed.get().is_some_and(|t| t.elapsed() >= SETTLE);
+        let req = request.take();
+        if s.gesture.is_some() {
+            let send = req == Some(true)
+                || s.wait.is_some_and(|w| !w.discard && !text.is_empty() && settled);
+            let close = req == Some(false)
+                || s.wait.is_some_and(|w| w.since.elapsed() >= if w.discard { Duration::from_millis(1500) } else { TRANSCRIBE });
+            if send && !text.is_empty() {
+                let line = serde_json::json!({ "task": text }).to_string();
+                for id in s.listeners.clone() {
+                    s.send(id, &line);
+                }
+                s.bubble = format!("\u{201c}{text}\u{201d}");
+                s.shown_until = Some(Instant::now() + Duration::from_secs(10));
+                close_box(&mut s, &entry, &win, ptt.as_mut());
+                region = true;
+            } else if close || send {
+                if s.wait.is_some_and(|w| !w.discard) && req.is_none() {
+                    s.bubble = "I didn't catch that.".into();
+                    s.shown_until = Some(Instant::now() + Duration::from_secs(4));
+                }
+                close_box(&mut s, &entry, &win, ptt.as_mut());
+                region = true;
+            }
+        }
+        let shown = s.show_agent(Instant::now());
+        if shown != s.shown {
+            s.shown = shown;
+            region = true;
+        }
         if s.size != s.region_size {
             s.region_size = s.size;
             region = true; // the first draw gives the size: place the pill's input
@@ -238,7 +383,7 @@ fn build(app: &gtk4::Application) {
         s.trail.push((pos.0, pos.1, now));
         s.trail.retain(|p| now.duration_since(p.2).as_secs_f64() < 0.35);
         s.rings.retain(|r| now.duration_since(r.2).as_secs_f64() < 0.6);
-        if s.ask.is_none() && now.duration_since(last) > IDLE {
+        if s.ask.is_none() && s.listeners.is_empty() && now.duration_since(last) > IDLE {
             app.quit();
         }
         drop(s);
@@ -248,6 +393,51 @@ fn build(app: &gtk4::Application) {
         area.queue_draw();
         glib::ControlFlow::Continue
     });
+}
+
+/// voice_action applies a step of the key gesture.
+fn voice_action(s: &mut State, g: Gesture, a: Action, entry: &gtk4::Entry, win: &gtk4::ApplicationWindow, ptt: Option<&mut voice::Ptt>) {
+    let was = s.gesture;
+    s.gesture = Some(g);
+    let set = |down: bool| {
+        if let Some(p) = ptt {
+            p.set(down);
+        }
+    };
+    match a {
+        Action::Start => {
+            set(true);
+            s.wait = None;
+            entry.set_text("");
+            entry.set_placeholder_text(Some("Listening\u{2026} let go of the key to send"));
+            entry.set_visible(true);
+            // Wispr types into the focused text field
+            win.set_keyboard_mode(KeyboardMode::Exclusive);
+            entry.grab_focus();
+        }
+        Action::Send | Action::Cancel => {
+            set(false);
+            s.wait = Some(Wait { since: Instant::now(), discard: a == Action::Cancel });
+            entry.set_placeholder_text(Some("Transcribing\u{2026}"));
+        }
+        Action::None => {
+            if g == Gesture::HandsFree && was != Some(Gesture::HandsFree) {
+                entry.set_placeholder_text(Some("Hands-free: tap the Copilot key to send"));
+            }
+        }
+    }
+}
+
+/// close_box hides the text box and gives the keyboard back.
+fn close_box(s: &mut State, entry: &gtk4::Entry, win: &gtk4::ApplicationWindow, ptt: Option<&mut voice::Ptt>) {
+    if let Some(p) = ptt {
+        p.set(false);
+    }
+    s.gesture = None;
+    s.wait = None;
+    entry.set_visible(false);
+    entry.set_text("");
+    win.set_keyboard_mode(KeyboardMode::None);
 }
 
 fn point(v: &Value) -> Option<(f64, f64)> {
@@ -265,7 +455,12 @@ fn input_region(win: &gtk4::ApplicationWindow, s: &State) {
     let rect = |(x, y, w, h): (f64, f64, f64, f64)| RectangleInt::new(x as i32, y as i32, w as i32, h as i32);
     let region = Region::create();
     if s.size.0 > 0.0 {
-        let _ = region.union_rectangle(&rect(s.pill()));
+        if s.shown {
+            let _ = region.union_rectangle(&rect(s.pill()));
+        }
+        if s.gesture.is_some() {
+            let _ = region.union_rectangle(&rect(s.text_box()));
+        }
         if s.ask.is_some() {
             let _ = region.union_rectangle(&rect(s.card()));
         }
@@ -327,6 +522,9 @@ fn draw(cr: &Context, s: &State) {
         cr.arc(x, y, 10.0 + 30.0 * a, 0.0, 2.0 * PI);
         let _ = cr.stroke();
     }
+    if !s.shown {
+        return draw_card(cr, s);
+    }
     let (x, y) = s.pos;
     rgba(cr, TEAL, 0.25);
     cr.arc(x, y, 16.0, 0.0, 2.0 * PI);
@@ -366,7 +564,11 @@ fn draw(cr: &Context, s: &State) {
     rgba(cr, DARK, 1.0);
     cr.move_to(px + (pw - advance(cr, "Stop")) / 2.0, py + 20.0);
     let _ = cr.show_text("Stop");
+    draw_card(cr, s);
+}
 
+fn draw_card(cr: &Context, s: &State) {
+    cr.set_font_size(15.0);
     if let Some((text, _)) = &s.ask {
         let (cx, cy, cw, ch) = s.card();
         rgba(cr, DARK, 0.96);
