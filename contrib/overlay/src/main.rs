@@ -42,24 +42,61 @@ use voice::{Effect, Voice};
 
 mod voice;
 
-const TEAL: (f64, f64, f64) = (0.18, 0.83, 0.75);
 const WHITE: (f64, f64, f64) = (1.0, 1.0, 1.0);
 const DARK: (f64, f64, f64) = (0.07, 0.08, 0.1);
 const AMBER: (f64, f64, f64) = (1.0, 0.75, 0.2);
-const VIOLET: (f64, f64, f64) = (0.58, 0.47, 1.0);
 const RED: (f64, f64, f64) = (0.9, 0.35, 0.35);
 const CARD: (f64, f64) = (380.0, 130.0);
 const PILL: (f64, f64) = (84.0, 30.0);
 const IDLE: Duration = Duration::from_secs(120);
 const BOX: (f64, f64) = (560.0, 48.0);
 const BOX_BOTTOM: f64 = 200.0;
-/// The agent cursor takes this long to glide to a point.
-const GLIDE: f64 = 0.7;
+/// A mark stays on the screen this long.
+const MARK: f64 = 6.0;
 const TRAIL: f64 = 0.8;
 const RING: f64 = 1.0;
 const POP: f64 = 0.45; // the agent and the bubble pop in
 const FADE: f64 = 0.35; // and fade out
 static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Look is the overlay's colours and cursor speed, from
+/// $XDG_CONFIG_HOME/offstage/overlay.json, for example
+/// {"colors": ["#2ed4bf", "#9478ff"], "glide": 0.7}.
+struct Look {
+    a: (f64, f64, f64), // the first colour of the glow, teal by default
+    b: (f64, f64, f64), // the second, violet by default
+    glide: f64,         // seconds the agent cursor takes to reach a point
+}
+
+impl Look {
+    fn parse(v: &Value) -> Look {
+        let hex = |i: usize, d| {
+            let h = v["colors"][i].as_str().unwrap_or("").trim_start_matches('#');
+            let c = |k: usize| h.get(k..k + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).map(|n| n as f64 / 255.0);
+            match (h.len(), c(0), c(2), c(4)) {
+                (6, Some(r), Some(g), Some(b)) => (r, g, b),
+                _ => d,
+            }
+        };
+        Look {
+            a: hex(0, (0.18, 0.83, 0.75)),
+            b: hex(1, (0.58, 0.47, 1.0)),
+            glide: v["glide"].as_f64().filter(|g| (0.05..=5.0).contains(g)).unwrap_or(0.7),
+        }
+    }
+    fn css(&self, (r, g, b): (f64, f64, f64)) -> String {
+        format!("{},{},{}", (r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+    }
+}
+
+fn look() -> &'static Look {
+    static LOOK: std::sync::OnceLock<Look> = std::sync::OnceLock::new();
+    LOOK.get_or_init(|| {
+        let dir = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
+        let v = std::fs::read_to_string(format!("{dir}/offstage/overlay.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        Look::parse(&v)
+    })
+}
 
 enum Event {
     Client(UnixStream),
@@ -92,6 +129,7 @@ struct State {
     trail: Vec<(f64, f64, Instant)>,
     rings: Vec<(f64, f64, Instant, bool)>, // bool: its sparks burst already
     sparks: Vec<Spark>,
+    marks: Vec<(f64, f64, bool, String, Instant)>, // x, y, arrow (else circle), label, shown at
     seed: u64,
     bubble_at: Option<(f64, f64)>, // the bubble follows the cursor softly
     shown_at: Option<Instant>,
@@ -173,7 +211,7 @@ impl State {
     }
     /// animating is true while anything on the overlay moves or shows.
     fn animating(&self, now: Instant) -> bool {
-        self.visible(now) > 0.0 || self.voice.auto || !self.rings.is_empty() || !self.sparks.is_empty() || !self.trail.is_empty() || self.ask.is_some()
+        self.visible(now) > 0.0 || self.voice.auto || !self.rings.is_empty() || !self.sparks.is_empty() || !self.trail.is_empty() || !self.marks.is_empty() || self.ask.is_some()
     }
     fn send(&mut self, client: usize, line: &str) {
         if let Some(Some(s)) = self.clients.get_mut(client) {
@@ -249,15 +287,16 @@ fn build(app: &gtk4::Application) {
     win.set_keyboard_mode(KeyboardMode::None);
     win.set_namespace(Some("offstage-overlay"));
     let css = gtk4::CssProvider::new();
-    css.load_from_string(
-        "window { background: transparent; }
-         @keyframes breathe {
-           from { border-color: rgb(46,212,191); box-shadow: 0 0 14px 1px rgba(46,212,191,0.45); }
-           to { border-color: rgb(148,120,255); box-shadow: 0 0 26px 3px rgba(148,120,255,0.5); } }
-         entry.voice { background: rgba(18,20,26,0.95); color: white; font-size: 16px;
-           border: 2px solid rgb(46,212,191); border-radius: 14px; padding: 0 16px;
-           animation: breathe 1.8s ease-in-out infinite alternate; }",
-    );
+    let (a, b) = (look().css(look().a), look().css(look().b));
+    css.load_from_string(&format!(
+        "window {{ background: transparent; }}
+         @keyframes breathe {{
+           from {{ border-color: rgb({a}); box-shadow: 0 0 14px 1px rgba({a},0.45); }}
+           to {{ border-color: rgb({b}); box-shadow: 0 0 26px 3px rgba({b},0.5); }} }}
+         entry.voice {{ background: rgba(18,20,26,0.95); color: white; font-size: 16px;
+           border: 2px solid rgb({a}); border-radius: 14px; padding: 0 16px;
+           animation: breathe 1.8s ease-in-out infinite alternate; }}",
+    ));
     gtk4::style_context_add_provider_for_display(
         &gdk::Display::default().expect("display"),
         &css,
@@ -446,8 +485,12 @@ fn build(app: &gtk4::Application) {
                     }
                     if let Some((x, y)) = point(&m["click"]) {
                         // ring when the cursor arrives
-                        let at = s.moved.map_or(Instant::now(), |t| t + Duration::from_secs_f64(GLIDE)).max(Instant::now());
+                        let at = s.moved.map_or(Instant::now(), |t| t + Duration::from_secs_f64(look().glide)).max(Instant::now());
                         s.rings.push((x, y, at, false));
+                    }
+                    if let Some((x, y)) = point(&m["mark"]["at"]) {
+                        let label = m["mark"]["label"].as_str().unwrap_or("").chars().take(60).collect();
+                        s.marks.push((x, y, m["mark"]["shape"] == "arrow", label, Instant::now()));
                     }
                     if let Some(t) = m["say"].as_str() {
                         say(&mut s, t);
@@ -511,7 +554,7 @@ fn frame(s: &mut State, now: Instant) {
     s.last_frame = Some(now);
     let mut moving = false;
     if let Some(t) = s.moved {
-        let k = (now.duration_since(t).as_secs_f64() / GLIDE).min(1.0);
+        let k = (now.duration_since(t).as_secs_f64() / look().glide).min(1.0);
         moving = k < 1.0;
         // ease in and out, on a gentle curve to the side
         let k = if k < 0.5 { 4.0 * k * k * k } else { 1.0 - (-2.0 * k + 2.0).powi(3) / 2.0 };
@@ -556,6 +599,7 @@ fn frame(s: &mut State, now: Instant) {
         p.vy = p.vy * drag - 18.0 * dt;
     }
     s.sparks.retain(|p| now.duration_since(p.born).as_secs_f64() < p.life);
+    s.marks.retain(|m| now.duration_since(m.4).as_secs_f64() < MARK);
     // the bubble follows the cursor with a soft lag
     let target = (x + 26.0, y + 20.0);
     let k = 1.0 - (-9.0 * dt).exp();
@@ -719,7 +763,8 @@ fn wrap(cr: &Context, text: &str, max: f64) -> Vec<String> {
 /// mix blends teal into violet: k 0 is teal, 1 is violet.
 fn mix(k: f64) -> (f64, f64, f64) {
     let k = k.clamp(0.0, 1.0);
-    (TEAL.0 + (VIOLET.0 - TEAL.0) * k, TEAL.1 + (VIOLET.1 - TEAL.1) * k, TEAL.2 + (VIOLET.2 - TEAL.2) * k)
+    let (a, b) = (look().a, look().b);
+    (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k)
 }
 
 /// back eases out past 1 and settles: a soft pop.
@@ -780,6 +825,9 @@ fn draw(cr: &Context, s: &State) {
             glow(cr, x, y, 30.0, WHITE, 0.55 * flash);
         }
     }
+    for m in &s.marks {
+        draw_mark(cr, m, now, t);
+    }
     draw_levels(cr, s, t);
     if vis > 0.0 || s.resting() {
         draw_agent(cr, s, now, t, vis);
@@ -789,8 +837,8 @@ fn draw(cr: &Context, s: &State) {
 
 /// draw_agent draws the cursor orb, its bubble and the Stop pill.
 fn draw_agent(cr: &Context, s: &State, now: Instant, t: f64, vis: f64) {
-    let moving = s.moved.is_some_and(|m| now.duration_since(m).as_secs_f64() < GLIDE);
-    let since_stop = s.moved.map_or(9.0, |m| now.duration_since(m).as_secs_f64() - GLIDE);
+    let moving = s.moved.is_some_and(|m| now.duration_since(m).as_secs_f64() < look().glide);
+    let since_stop = s.moved.map_or(9.0, |m| now.duration_since(m).as_secs_f64() - look().glide);
     // the orb floats a little while it rests, and pops when it lands
     let bob = if moving { 0.0 } else { 2.0 * (t * 1.6).sin() };
     let land = if (0.0..0.35).contains(&since_stop) { (since_stop / 0.35 * PI).sin() * 0.3 } else { 0.0 };
@@ -872,8 +920,9 @@ fn draw_bubble(cr: &Context, s: &State, now: Instant, vis: f64) {
     rounded(cr, 0.0, 0.0, bw, bh, 12.0);
     let _ = cr.fill_preserve();
     let edge = cairo::LinearGradient::new(0.0, 0.0, bw, bh);
-    edge.add_color_stop_rgba(0.0, TEAL.0, TEAL.1, TEAL.2, 0.95 * f);
-    edge.add_color_stop_rgba(1.0, VIOLET.0, VIOLET.1, VIOLET.2, 0.95 * f);
+    let (a, b) = (look().a, look().b);
+    edge.add_color_stop_rgba(0.0, a.0, a.1, a.2, 0.95 * f);
+    edge.add_color_stop_rgba(1.0, b.0, b.1, b.2, 0.95 * f);
     let _ = cr.set_source(&edge);
     cr.set_line_width(1.5);
     let _ = cr.stroke();
@@ -912,6 +961,57 @@ fn draw_levels(cr: &Context, s: &State, t: f64) {
     }
 }
 
+/// draw_mark draws a circle or an arrow at a point, with its label. It
+/// grows in, pulses and fades out.
+fn draw_mark(cr: &Context, (x, y, arrow, label, at): &(f64, f64, bool, String, Instant), now: Instant, t: f64) {
+    let (x, y) = (*x, *y);
+    let age = now.duration_since(*at).as_secs_f64();
+    let a = (age / 0.3).min(1.0).min((MARK - age) / 0.6).max(0.0);
+    let grow = back((age / 0.4).min(1.0));
+    let pulse = 1.0 + 0.06 * (t * 5.0).sin();
+    let col = mix(0.5 + 0.5 * (t * 1.5).sin());
+    cr.set_line_width(4.0);
+    let (lx, ly) = if *arrow {
+        // the arrow comes in from the lower right and stops short of the point
+        let (fx, fy) = (x + 110.0, y + 80.0);
+        let (tx, ty) = (x + (fx - x) * (1.0 - grow) + 10.0, y + (fy - y) * (1.0 - grow) + 8.0);
+        glow(cr, tx, ty, 26.0, col, 0.5 * a);
+        rgba(cr, col, a);
+        cr.move_to(fx, fy);
+        cr.line_to(tx, ty);
+        let _ = cr.stroke();
+        let ang = (fy - ty).atan2(fx - tx);
+        cr.move_to(tx, ty);
+        for d in [-0.45, 0.45] {
+            cr.line_to(tx + 18.0 * (ang + d).cos(), ty + 18.0 * (ang + d).sin());
+            cr.move_to(tx, ty);
+        }
+        let _ = cr.stroke();
+        (fx + 6.0, fy + 10.0)
+    } else {
+        let r = 34.0 * grow * pulse;
+        glow(cr, x, y, r + 18.0, col, 0.35 * a);
+        rgba(cr, col, a);
+        cr.arc(x, y, r.max(0.1), 0.0, 2.0 * PI);
+        let _ = cr.stroke();
+        (x - 20.0, y + r + 14.0)
+    };
+    if !label.is_empty() {
+        cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
+        cr.set_font_size(14.0);
+        let w = advance(cr, label) + 20.0;
+        rgba(cr, DARK, 0.92 * a);
+        rounded(cr, lx, ly, w, 28.0, 9.0);
+        let _ = cr.fill_preserve();
+        rgba(cr, col, a);
+        cr.set_line_width(1.5);
+        let _ = cr.stroke();
+        rgba(cr, WHITE, a);
+        cr.move_to(lx + 10.0, ly + 19.0);
+        let _ = cr.show_text(label);
+    }
+}
+
 fn draw_card(cr: &Context, s: &State) {
     cr.set_font_size(15.0);
     if let Some((text, _)) = &s.ask {
@@ -928,7 +1028,7 @@ fn draw_card(cr: &Context, s: &State) {
             cr.move_to(cx + 20.0, cy + 30.0 + 20.0 * i as f64);
             let _ = cr.show_text(l);
         }
-        for (bx, label, col) in [(cx + 20.0, "Allow", TEAL), (cx + 200.0, "Deny", RED)] {
+        for (bx, label, col) in [(cx + 20.0, "Allow", look().a), (cx + 200.0, "Deny", RED)] {
             rgba(cr, col, 1.0);
             rounded(cr, bx, cy + ch - 46.0, 160.0, 32.0, 8.0);
             let _ = cr.fill();
@@ -936,5 +1036,20 @@ fn draw_card(cr: &Context, s: &State) {
             cr.move_to(bx + 80.0 - advance(cr, label) / 2.0, cy + ch - 25.0);
             let _ = cr.show_text(label);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn look_reads_colours_and_glide() {
+        let l = Look::parse(&serde_json::json!({"colors": ["#ff0000", "nope"], "glide": 0.3}));
+        assert_eq!((l.a, l.b, l.glide), ((1.0, 0.0, 0.0), (0.58, 0.47, 1.0), 0.3));
+        let d = Look::parse(&Value::Null);
+        assert_eq!((d.a, d.glide), ((0.18, 0.83, 0.75), 0.7));
+        assert_eq!(Look::parse(&serde_json::json!({"glide": 60})).glide, 0.7, "a silly speed falls back");
+        assert_eq!(l.css(l.a), "255,0,0");
     }
 }
