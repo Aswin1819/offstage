@@ -3,6 +3,7 @@ package perceive
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/hexadecimil/offstage/internal/registry"
 	"github.com/hexadecimil/offstage/internal/screen"
@@ -11,7 +12,7 @@ import (
 
 // Source reads the nodes of one screen.
 type Source interface {
-	Name() string // "cdp", "atspi", "ocr" or "uia"
+	Name() string // "cdp", "atspi", "ocr", "uia", or "cdp+ocr" / "atspi+ocr" (mixed)
 	// Nodes returns every node in document order, unfiltered.
 	Nodes(ctx context.Context) ([]Node, error)
 	// Reveal scrolls the node into view and returns it with fresh coordinates.
@@ -48,7 +49,9 @@ const foreignPortHint = "the DevTools port no longer belongs to this screen; rel
 
 const noSourceHint = "launch the app with debug=true, or run offstage setup for OCR"
 
-// Choose picks the source. want is "auto", "cdp", "atspi", "ocr" or "uia".
+// Choose picks the source. want is "auto", "cdp", "atspi", "ocr", "mixed" or "uia".
+// mixed is the auto tree (CDP or AT-SPI) plus the OCR words it does not
+// name, or OCR alone when the screen has no tree.
 // A windows-apps screen always reads through uia.
 // auto tries CDP when rec.DebugPort > 0, the process recorded as its
 // owner still listens on it and it answers, then AT-SPI when
@@ -76,6 +79,24 @@ func Choose(ctx context.Context, rec *registry.Screen, cl screen.Surface, want s
 			return nil, screen.Errf(screen.CodeNoSource, "run offstage setup", "Tesseract has no English OCR data")
 		}
 		return newOCR(shotOf(cl)), nil
+	case "mixed", "atspi+ocr", "cdp+ocr":
+		// the table stores the name of the source that read it ("atspi+ocr"),
+		// so act reads the same tree again
+		if !ocrOK() {
+			return nil, screen.Errf(screen.CodeNoSource, "run offstage setup", "Tesseract has no English OCR data")
+		}
+		base, _ := strings.CutSuffix(want, "+ocr")
+		if base == "mixed" {
+			base = "auto"
+		}
+		tree, err := Choose(ctx, rec, cl, base)
+		if err != nil {
+			return nil, err
+		}
+		if tree.Name() == "ocr" {
+			return tree, nil
+		}
+		return NewMixed(tree, &ocrSource{shot: shotOf(cl)}), nil
 	case "auto":
 		cdpNote := ""
 		if rec.DebugPort > 0 && !ownsPort(rec) {
@@ -101,7 +122,7 @@ func Choose(ctx context.Context, rec *registry.Screen, cl screen.Surface, want s
 		}
 		return nil, screen.Errf(screen.CodeNoSource, noSourceHint, "screen %s has no DevTools answer, no AT-SPI application and no OCR data%s", rec.Name, cdpNote)
 	}
-	return nil, fmt.Errorf("unknown source %q (auto, cdp, atspi, ocr)", want)
+	return nil, fmt.Errorf("unknown source %q (auto, cdp, atspi, ocr, mixed)", want)
 }
 
 // cdpFor dials the screen's DevTools port and gives the source the page

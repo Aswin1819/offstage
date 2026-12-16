@@ -22,7 +22,7 @@ type snapIn struct {
 	Mode     string `json:"mode,omitempty" jsonschema:"interactive (default) or full"`
 	Root     string `json:"root,omitempty" jsonschema:"subtree ref to read instead of the screen"`
 	MaxNodes int    `json:"max_nodes,omitempty" jsonschema:"max elements, default 300"`
-	Source   string `json:"source,omitempty" jsonschema:"auto (default), cdp, atspi, ocr, or uia (windows-apps)"`
+	Source   string `json:"source,omitempty" jsonschema:"auto (default), cdp, atspi, ocr, mixed (the tree plus OCR labels it lacks: icon views, terminals, canvas), or uia (windows-apps)"`
 	Window   string `json:"window,omitempty" jsonschema:"screen desktop: window address; default all windows on visible workspaces"`
 	Since    int    `json:"since,omitempty" jsonschema:"rev of an earlier snapshot: return only what changed since"`
 }

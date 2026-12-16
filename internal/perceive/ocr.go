@@ -2,10 +2,15 @@ package perceive
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,12 +24,20 @@ const ocrHint = "run offstage setup"
 // ocrMinConf is the confidence below which a word is dropped as noise.
 const ocrMinConf = 60
 
+// sparseMinConf is ocrMinConf for the sparse read of the mixed source. Short
+// UI labels (a folder name under an icon) often score below 60.
+const sparseMinConf = 30
+
 // ocrSource reads the text of a screen with tesseract. It is the fallback for
 // applications with no accessibility tree.
 type ocrSource struct {
-	shot  func(screen.ShotOptions) (*screen.ShotResult, error)
-	mu    sync.Mutex
-	nodes map[string]Node // last Nodes result, by Key
+	shot func(screen.ShotOptions) (*screen.ShotResult, error)
+	// sparse reads scattered labels instead of text blocks (mixed source):
+	// Tesseract page mode 11, a second pass on the inverted image for light
+	// text on a dark or selected background, and one node per label.
+	sparse bool
+	mu     sync.Mutex
+	nodes  map[string]Node // last Nodes result, by Key
 }
 
 // NewOCR returns the OCR source that reads the images of shot: a screen
@@ -51,8 +64,34 @@ func (s *ocrSource) read(ctx context.Context) ([]Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "tesseract", "-", "-", "-l", "eng", "tsv")
-	cmd.Stdin = bytes.NewReader(shot.Data)
+	var nodes []Node
+	if s.sparse {
+		nodes, err = sparseRead(ctx, shot.Data)
+	} else {
+		var out []byte
+		if out, err = tesseract(ctx, shot.Data); err == nil {
+			nodes = parseTSV(out)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	scaleNodes(nodes, shot.Scale)
+	if shot.Origin != nil { // capture pixels to global logical pixels
+		for i := range nodes {
+			nodes[i].X = shot.Origin[0] + int(float64(nodes[i].X)*shot.LogicalPerPixel+0.5)
+			nodes[i].Y = shot.Origin[1] + int(float64(nodes[i].Y)*shot.LogicalPerPixel+0.5)
+			nodes[i].W = int(float64(nodes[i].W)*shot.LogicalPerPixel + 0.5)
+			nodes[i].H = int(float64(nodes[i].H)*shot.LogicalPerPixel + 0.5)
+		}
+	}
+	return nodes, nil
+}
+
+// tesseract reads png and returns the TSV. args go before "tsv".
+func tesseract(ctx context.Context, png []byte, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "tesseract", append(append([]string{"-", "-", "-l", "eng"}, args...), "tsv")...)
+	cmd.Stdin = bytes.NewReader(png)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -67,17 +106,89 @@ func (s *ocrSource) read(ctx context.Context) ([]Node, error) {
 		// usual one is the missing eng data, and stderr says which.
 		return nil, screen.Errf(screen.CodeNoSource, ocrHint, "tesseract: %v: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	nodes := parseTSV(out)
-	scaleNodes(nodes, shot.Scale)
-	if shot.Origin != nil { // capture pixels to global logical pixels
-		for i := range nodes {
-			nodes[i].X = shot.Origin[0] + int(float64(nodes[i].X)*shot.LogicalPerPixel+0.5)
-			nodes[i].Y = shot.Origin[1] + int(float64(nodes[i].Y)*shot.LogicalPerPixel+0.5)
-			nodes[i].W = int(float64(nodes[i].W)*shot.LogicalPerPixel + 0.5)
-			nodes[i].H = int(float64(nodes[i].H)*shot.LogicalPerPixel + 0.5)
+	return out, nil
+}
+
+// sparseRead reads data and its inverted image at the same time, in page
+// mode 11. The inverted read adds the labels that the first one missed.
+func sparseRead(ctx context.Context, data []byte) ([]Node, error) {
+	inv, err := invertPNG(data)
+	if err != nil {
+		return nil, err
+	}
+	var invOut []byte
+	var invErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		invOut, invErr = tesseract(ctx, inv, "--psm", "11")
+	}()
+	out, err := tesseract(ctx, data, "--psm", "11")
+	<-done
+	if err != nil {
+		return nil, err
+	}
+	nodes := parseWords(out, sparseMinConf, true)
+	if invErr == nil {
+		nodes = mergeWords(nodes, parseWords(invOut, sparseMinConf, true))
+	}
+	// reading order: rows of 10 px, then left to right
+	slices.SortStableFunc(nodes, func(a, b Node) int {
+		if c := cmp.Compare(a.Y/10, b.Y/10); c != 0 {
+			return c
 		}
+		return cmp.Compare(a.X, b.X)
+	})
+	for i := range nodes {
+		nodes[i].Key = fmt.Sprintf("ocr:%d", i)
 	}
 	return nodes, nil
+}
+
+// invertPNG returns the PNG with its colours inverted.
+func invertPNG(data []byte) ([]byte, error) {
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("decode the capture: %w", err)
+	}
+	b := img.Bounds()
+	out := image.NewNRGBA(b)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			out.SetNRGBA(x, y, color.NRGBA{255 - c.R, 255 - c.G, 255 - c.B, c.A})
+		}
+	}
+	var buf bytes.Buffer
+	if err := (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(&buf, out); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// mergeWords adds to base the nodes of extra whose box overlaps no base box.
+func mergeWords(base, extra []Node) []Node {
+	out := base
+	for _, e := range extra {
+		hit := false
+		for _, n := range base {
+			if iabs(e.X-n.X)*2 < e.W+n.W && iabs(e.Y-n.Y)*2 < e.H+n.H {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func iabs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // crashedAfterOutput reports a tesseract killed by a signal after it wrote
@@ -140,13 +251,19 @@ func (s *ocrSource) Close() error { return nil }
 // Words of one (block_num, par_num, line_num) with a confidence of at least
 // ocrMinConf are joined with spaces; the node sits at the centre of the
 // union of their boxes.
-func parseTSV(tsv []byte) []Node {
+func parseTSV(tsv []byte) []Node { return parseWords(tsv, ocrMinConf, false) }
+
+// parseWords is parseTSV with a confidence floor. With split, a line also
+// breaks where the gap to the next word is wider than 1.5 times the word
+// height: two icon labels on one row become two nodes.
+func parseWords(tsv []byte, minConf float64, split bool) []Node {
 	type line struct {
 		words                  []string
 		left, top, right, bott int
 	}
 	var order []string
 	lines := map[string]*line{}
+	part := map[string]int{} // line id -> current split part
 	for _, row := range strings.Split(string(tsv), "\n") {
 		f := strings.Split(strings.TrimRight(row, "\r"), "\t")
 		if len(f) < 12 || f[0] != "5" {
@@ -154,7 +271,12 @@ func parseTSV(tsv []byte) []Node {
 		}
 		text := strings.TrimSpace(f[11])
 		conf, err := strconv.ParseFloat(f[10], 64)
-		if text == "" || err != nil || conf < ocrMinConf {
+		if text == "" || err != nil || conf < minConf {
+			continue
+		}
+		// a split read sees icons as "@", "&" or a lone "7": drop a word
+		// with no letter or digit, and a one-character word below ocrMinConf
+		if f := fold(text); split && (f == "" || len([]rune(f)) == 1 && conf < ocrMinConf) {
 			continue
 		}
 		var box [4]int
@@ -168,7 +290,12 @@ func parseTSV(tsv []byte) []Node {
 			continue
 		}
 		l, t, r, b := box[0], box[1], box[0]+box[2], box[1]+box[3]
-		id := f[1] + "/" + f[2] + "/" + f[3] + "/" + f[4] // page/block/par/line
+		base := f[1] + "/" + f[2] + "/" + f[3] + "/" + f[4] // page/block/par/line
+		id := base + "#" + strconv.Itoa(part[base])
+		if ln := lines[id]; split && ln != nil && float64(l-ln.right) > 1.5*float64(max(b-t, ln.bott-ln.top)) {
+			part[base]++
+			id = base + "#" + strconv.Itoa(part[base])
+		}
 		ln := lines[id]
 		if ln == nil {
 			ln = &line{left: l, top: t, right: r, bott: b}

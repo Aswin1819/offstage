@@ -86,7 +86,8 @@ func Filter(nodes []Node, m Mode, rootKey string) []Node {
 		if rootKey != "" && !under(n.Key) {
 			continue
 		}
-		if m == ModeInteractive && (!Interactive(n.Role) || decorative(n, byKey)) {
+		// an OCR node stays: in a mixed read it is a label the tree lacks
+		if m == ModeInteractive && !isOCRKey(n.Key) && (!Interactive(n.Role) || decorative(n, byKey)) {
 			continue
 		}
 		n.Depth = 0

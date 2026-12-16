@@ -83,13 +83,13 @@ func runSnapshot(e *Env) int {
 	fs := e.flags("snapshot")
 	modeFlag := fs.String("mode", "interactive", "interactive or full")
 	maxNodes := fs.Int("max", 0, "cap on the elements printed (default 300)")
-	want := fs.String("source", "auto", "auto, cdp, atspi or ocr")
+	want := fs.String("source", "auto", "auto, cdp, atspi, ocr or mixed (tree plus OCR labels it lacks)")
 	root := fs.String("root", "", "ref of a subtree to read instead of the whole screen")
 	if err := e.parse(fs); err != nil {
 		return ExitUsage
 	}
 	if fs.NArg() > 1 {
-		return e.errorf("usage: offstage snapshot [-mode interactive|full] [-max N] [-root REF] [-source auto|cdp|atspi|ocr] [screen]")
+		return e.errorf("usage: offstage snapshot [-mode interactive|full] [-max N] [-root REF] [-source auto|cdp|atspi|ocr|mixed] [screen]")
 	}
 	m, err := perceive.ParseMode(*modeFlag)
 	if err != nil {
