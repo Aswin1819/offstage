@@ -10,6 +10,8 @@
 //!   {"click":[x,y]}    ring at x,y
 //!   {"say":"text"}     bubble next to the agent cursor ("" hides it)
 //!   {"ask":"text"}     approval card; the reply line is {"answer":"yes"|"no"}
+//!   {"show":{"title":"..","text":"..","image":"/path.png"}}
+//!                      a panel with a close button; null closes it
 //!   {"quit":true}
 //!   {"listen":true}    this client takes tasks: the Copilot key opens a
 //!                      text box, Wispr Flow types into it, and the overlay
@@ -36,6 +38,7 @@ use std::time::{Duration, Instant};
 use gtk4::cairo::{self, Context, FontSlant, FontWeight, RectangleInt, Region};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
+use gdk::prelude::GdkCairoContextExt;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use serde_json::Value;
 use voice::{Effect, Voice};
@@ -151,11 +154,60 @@ struct State {
     mic: Option<std::process::Child>,
     bubble_since: Option<Instant>,
     shown: bool,
+    panel: Option<Panel>,
+}
+
+/// Panel is what the agent shows the human: a title, text in a fixed-width
+/// font and an optional picture.
+struct Panel {
+    title: String,
+    lines: Vec<String>,
+    image: Option<gtk4::gdk_pixbuf::Pixbuf>,
+}
+
+const PANEL_W: f64 = 600.0;
+const PANEL_LINE: f64 = 19.0;
+const PANEL_CHARS: usize = 70; // a 13 px fixed-width font fits this many in the panel
+
+impl Panel {
+    fn new(v: &Value) -> Option<Panel> {
+        let title = v["title"].as_str()?.chars().take(80).collect();
+        let mut lines = vec![];
+        for l in v["text"].as_str().unwrap_or("").replace('\t', "    ").lines() {
+            // break at the last space that fits, else mid-word
+            let mut rest: Vec<char> = l.chars().collect();
+            loop {
+                if rest.len() <= PANEL_CHARS {
+                    lines.push(rest.into_iter().collect());
+                    break;
+                }
+                let cut = rest[..=PANEL_CHARS].iter().rposition(|c| *c == ' ').filter(|&i| i > 0).unwrap_or(PANEL_CHARS);
+                lines.push(rest[..cut].iter().collect());
+                rest = rest[cut..].iter().skip_while(|c| **c == ' ').copied().collect();
+            }
+        }
+        let image = v["image"].as_str().filter(|p| !p.is_empty()).and_then(|p| {
+            gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(p, (PANEL_W - 32.0) as i32, 340, true).ok()
+        });
+        Some(Panel { title, lines, image })
+    }
 }
 
 impl State {
     fn card(&self) -> (f64, f64, f64, f64) {
         ((self.size.0 - CARD.0) / 2.0, self.size.1 - CARD.1 - 60.0, CARD.0, CARD.1)
+    }
+    /// panel returns where the panel is, and how many text lines fit.
+    fn panel(&self) -> Option<((f64, f64, f64, f64), usize)> {
+        let p = self.panel.as_ref()?;
+        let img = p.image.as_ref().map_or(0.0, |i| i.height() as f64 + 12.0);
+        let room = ((self.size.1 - 48.0 - 72.0 - img) / PANEL_LINE).max(0.0) as usize;
+        let n = p.lines.len().min(room);
+        Some(((24.0, 24.0, PANEL_W, 60.0 + img + n as f64 * PANEL_LINE + 12.0), n))
+    }
+    /// close is the panel's close button.
+    fn close(&self) -> Option<(f64, f64, f64, f64)> {
+        self.panel().map(|((x, y, w, _), _)| (x + w - 40.0, y + 10.0, 30.0, 30.0))
     }
     fn pill(&self) -> (f64, f64, f64, f64) {
         (self.size.0 - PILL.0 - 24.0, 24.0, PILL.0, PILL.1)
@@ -343,6 +395,12 @@ fn build(app: &gtk4::Application) {
             if inside(s.pill(), x, y) {
                 stop(&mut s, "Stopped.");
             }
+            if s.close().is_some_and(|c| inside(c, x, y)) {
+                (s.panel, s.blank) = (None, false); // draw once more to clear it
+                drop(s);
+                input_region(&win, &state.borrow());
+                return;
+            }
             if let Some((_, client)) = s.ask.clone() {
                 let (cx, cy, _, ch) = s.card();
                 let row = cy + ch - 46.0;
@@ -495,6 +553,10 @@ fn build(app: &gtk4::Application) {
                     }
                     if let Some(t) = m["say"].as_str() {
                         say(&mut s, t);
+                    }
+                    if m.get("show").is_some() {
+                        (s.panel, s.blank) = (Panel::new(&m["show"]), false);
+                        region = true;
                     }
                     if let Some(t) = m["ask"].as_str() {
                         s.ask = Some((t.into(), id));
@@ -732,6 +794,9 @@ fn input_region(win: &gtk4::ApplicationWindow, s: &State) {
         if s.ask.is_some() {
             let _ = region.union_rectangle(&rect(s.card()));
         }
+        if let Some((p, _)) = s.panel() {
+            let _ = region.union_rectangle(&rect(p));
+        }
     }
     surface.set_input_region(Some(&region));
 }
@@ -887,6 +952,7 @@ fn draw_agent(cr: &Context, s: &State, now: Instant, t: f64, vis: f64) {
         }
     }
     draw_bubble(cr, s, now, vis);
+    draw_panel(cr, s);
     let (px, py, pw, ph) = s.pill();
     let pulse = if s.busy { 0.5 + 0.5 * (t * 3.0).sin() } else { 0.0 };
     glow(cr, px + pw / 2.0, py + ph / 2.0, pw * 0.75, RED, 0.25 * pulse * vis);
@@ -898,6 +964,52 @@ fn draw_agent(cr: &Context, s: &State, now: Instant, t: f64, vis: f64) {
     rgba(cr, DARK, vis);
     cr.move_to(px + (pw - advance(cr, "Stop")) / 2.0, py + 20.0);
     let _ = cr.show_text("Stop");
+}
+
+/// draw_panel draws what the agent shows, with a close button.
+fn draw_panel(cr: &Context, s: &State) {
+    let (Some(p), Some(((x, y, w, h), n)), Some((cx, cy, cw, ch))) = (s.panel.as_ref(), s.panel(), s.close()) else { return };
+    rgba(cr, DARK, 0.95);
+    rounded(cr, x, y, w, h, 14.0);
+    let _ = cr.fill_preserve();
+    let edge = cairo::LinearGradient::new(x, y, x + w, y + h);
+    let (a, b) = (look().a, look().b);
+    edge.add_color_stop_rgba(0.0, a.0, a.1, a.2, 0.95);
+    edge.add_color_stop_rgba(1.0, b.0, b.1, b.2, 0.95);
+    let _ = cr.set_source(&edge);
+    cr.set_line_width(1.5);
+    let _ = cr.stroke();
+    cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
+    cr.set_font_size(17.0);
+    rgba(cr, WHITE, 1.0);
+    cr.move_to(x + 16.0, y + 34.0);
+    let _ = cr.show_text(&p.title);
+    // the close button: a cross in a circle
+    rgba(cr, WHITE, 0.12);
+    cr.arc(cx + cw / 2.0, cy + ch / 2.0, cw / 2.0, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    rgba(cr, WHITE, 0.85);
+    cr.set_line_width(2.0);
+    for (dx, dy) in [(1.0, 1.0), (1.0, -1.0)] {
+        cr.move_to(cx + cw / 2.0 - 6.0 * dx, cy + ch / 2.0 - 6.0 * dy);
+        cr.line_to(cx + cw / 2.0 + 6.0 * dx, cy + ch / 2.0 + 6.0 * dy);
+    }
+    let _ = cr.stroke();
+    let mut ty = y + 60.0;
+    if let Some(img) = &p.image {
+        let ix = x + (w - img.width() as f64) / 2.0;
+        cr.set_source_pixbuf(img, ix, ty);
+        let _ = cr.paint();
+        ty += img.height() as f64 + 12.0;
+    }
+    cr.select_font_face("monospace", FontSlant::Normal, FontWeight::Normal);
+    cr.set_font_size(13.0);
+    rgba(cr, WHITE, 0.9);
+    for (i, l) in p.lines.iter().take(n).enumerate() {
+        let l = if i + 1 == n && n < p.lines.len() { "…" } else { l.as_str() };
+        cr.move_to(x + 16.0, ty + 14.0 + i as f64 * PANEL_LINE);
+        let _ = cr.show_text(l);
+    }
 }
 
 /// draw_bubble pops the agent's words in next to the cursor and types them
