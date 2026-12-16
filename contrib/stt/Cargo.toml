@@ -1,0 +1,8 @@
+[package]
+name = "offstage-stt"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde_json = "1.0.157"
+sherpa-onnx = "2.0.4"

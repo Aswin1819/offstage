@@ -1,17 +1,13 @@
-//! The Copilot key as a push-to-talk key for Wispr Flow. The overlay reads
-//! the key from the keyboards without a grab, and holds Right Ctrl down on a
-//! virtual keyboard that Wispr watches. Disable that keyboard in Hyprland
-//! (device offstage-ptt-keyboard), so that the held Right Ctrl never
-//! reaches an app.
+//! The Copilot key as a push-to-talk key for the agent. The overlay reads
+//! the key from the keyboards without a grab, and runs offstage-stt while
+//! the human talks.
 //!
 //! Hold the key to talk; let go to send. Double-tap to talk hands-free; tap
 //! again to send. A lone short tap sends nothing.
 
-use std::io;
 use std::time::{Duration, Instant};
 
-use evdev::uinput::VirtualDevice;
-use evdev::{AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode};
+use evdev::{EventType, KeyCode};
 
 /// The Copilot key sends Meta+Shift+F23.
 pub const KEY: KeyCode = KeyCode::KEY_F23;
@@ -97,36 +93,6 @@ pub fn locked() -> bool {
     std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
         std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| LOCKERS.contains(&c.trim()))
     })
-}
-
-/// Ptt is the virtual keyboard that holds Right Ctrl for Wispr.
-pub struct Ptt {
-    dev: VirtualDevice,
-    down: bool,
-}
-
-impl Ptt {
-    pub fn new() -> io::Result<Ptt> {
-        // udev tags a device as a keyboard only when it looks like one, and
-        // Wispr only watches keyboards
-        let keys: AttributeSet<KeyCode> = (1..250).map(KeyCode::new).collect();
-        let dev = VirtualDevice::builder()?
-            .name("Offstage PTT Keyboard")
-            .input_id(InputId::new(BusType::BUS_USB, 0x1d6b, 0x0104, 1))
-            .with_keys(&keys)?
-            .build()?;
-        Ok(Ptt { dev, down: false })
-    }
-
-    pub fn set(&mut self, down: bool) {
-        if down != self.down {
-            self.down = down;
-            let ev = InputEvent::new(EventType::KEY.0, KeyCode::KEY_RIGHTCTRL.code(), down as i32);
-            if let Err(e) = self.dev.emit(&[ev]) {
-                eprintln!("offstage-overlay: push-to-talk key: {e}");
-            }
-        }
-    }
 }
 
 #[cfg(test)]
