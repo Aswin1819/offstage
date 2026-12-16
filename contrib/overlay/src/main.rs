@@ -12,9 +12,8 @@
 //!   {"ask":"text"}     approval card; the reply line is {"answer":"yes"|"no"}
 //!   {"quit":true}
 //!   {"listen":true}    this client takes tasks: the Copilot key opens a
-//!                      text box, offstage-stt writes the words into it as
-//!                      the human talks, and the overlay sends
-//!                      {"task":"text"} (see voice.rs)
+//!                      text box, Wispr Flow types into it, and the overlay
+//!                      sends {"task":"text"} (see voice.rs)
 //!   {"busy":bool}      with a listener: a task runs; the agent cursor,
 //!                      bubble and Stop pill hide 10 s after it ends
 //! A press on the Stop pill sends {"stop":true} to every client.
@@ -50,16 +49,23 @@ const PILL: (f64, f64) = (84.0, 30.0);
 const IDLE: Duration = Duration::from_secs(120);
 const BOX: (f64, f64) = (560.0, 48.0);
 const BOX_BOTTOM: f64 = 200.0;
-/// How long to wait for the last words after the human stops talking.
-const TRANSCRIBE: Duration = Duration::from_secs(5);
+/// Text that stays this long without a change is what Wispr typed.
+const SETTLE: Duration = Duration::from_millis(800);
+/// How long to wait for Wispr to type the text.
+const TRANSCRIBE: Duration = Duration::from_secs(10);
 
 enum Event {
     Client(UnixStream),
     Message(Value, usize),
     Gone(usize),
     Key(bool),
-    Stt(Value), // a line of offstage-stt
-    SttGone,
+}
+
+/// Wait is the time after listening ends, while Wispr transcribes.
+#[derive(Clone, Copy)]
+struct Wait {
+    since: Instant,
+    discard: bool,
 }
 
 #[derive(Default)]
@@ -80,10 +86,7 @@ struct State {
     busy: bool,
     shown_until: Option<Instant>, // with a listener and no task: show the agent until then
     gesture: Option<Gesture>,     // Some while the text box is open
-    wait: Option<Instant>,        // the human stopped talking: waiting for the last words
-    stt: Option<std::process::Child>,
-    stt_run: u64,
-    final_text: Option<String>,
+    wait: Option<Wait>,
     shown: bool,
 }
 
@@ -225,8 +228,11 @@ fn build(app: &gtk4::Application) {
         .visible(false)
         .css_classes(["voice"])
         .build();
+    let changed = Rc::new(Cell::new(None::<Instant>));
     let request = Rc::new(Cell::new(None::<bool>)); // Some(true): send now (Enter); Some(false): close (Esc)
     {
+        let changed = changed.clone();
+        entry.connect_changed(move |_| changed.set(Some(Instant::now())));
         let enter = request.clone();
         entry.connect_activate(move |_| enter.set(Some(true)));
         let keys = gtk4::EventControllerKey::new();
@@ -252,8 +258,7 @@ fn build(app: &gtk4::Application) {
 
     let (tx, rx) = mpsc::channel();
     let key_tx = tx.clone();
-    let stt_tx = tx.clone();
-    let mut watching = false;
+    let mut ptt: Option<voice::Ptt> = None;
     if let Err(e) = serve(tx) {
         eprintln!("offstage-overlay: {}: {e}", socket_path());
         app.quit();
@@ -281,40 +286,15 @@ fn build(app: &gtk4::Application) {
                         continue; // never talk to the agent from the lock screen
                     }
                     let (g, a) = s.gesture.unwrap_or(Gesture::Idle).key(down, Instant::now());
-                    voice_action(&mut s, g, a, &entry, &win, &stt_tx);
+                    voice_action(&mut s, g, a, &entry, &win, ptt.as_mut());
                     region = true;
                 }
-                Event::SttGone => {
-                    s.stt = None;
-                    if s.gesture.is_some() {
-                        s.bubble = "Speech to text stopped: run offstage-stt to see why.".into();
-                        s.shown_until = Some(Instant::now() + Duration::from_secs(6));
-                        close_box(&mut s, &entry, &win);
-                        region = true;
-                    }
-                }
-                Event::Stt(m) => {
-                    if m["run"].as_u64() != Some(s.stt_run) || s.gesture.is_none() {
-                        continue; // a run that was cancelled
-                    }
-                    if let Some(t) = m["text"].as_str() {
-                        entry.set_text(t);
-                        entry.set_position(-1);
-                    }
-                    if let Some(t) = m["final"].as_str() {
-                        s.final_text = Some(t.into());
-                    }
-                    if let Some(t) = m["error"].as_str() {
-                        s.bubble = t.into();
-                        s.shown_until = Some(Instant::now() + Duration::from_secs(6));
-                        close_box(&mut s, &entry, &win);
-                        region = true;
-                    }
-                }
                 Event::Message(m, id) => {
-                    if m["listen"].as_bool() == Some(true) && s.listeners.insert(id) && !watching {
-                        watching = true;
-                        s.stt = start_stt(stt_tx.clone()).ok(); // load the model before the first word
+                    if m["listen"].as_bool() == Some(true) && s.listeners.insert(id) && ptt.is_none() {
+                        match voice::Ptt::new() {
+                            Ok(p) => ptt = Some(p),
+                            Err(e) => s.bubble = format!("No push-to-talk key: /dev/uinput: {e}"),
+                        }
                         let tx = key_tx.clone();
                         if voice::watch(move |down| {
                             let _ = tx.send(Event::Key(down));
@@ -350,23 +330,22 @@ fn build(app: &gtk4::Application) {
                 }
             }
         }
-        // voice: end a lone tap, then take the last words
+        // voice: end a lone tap, then take Wispr's text
         if let Some(g) = s.gesture {
             let (g, a) = g.tick(Instant::now());
             if a != Action::None {
-                voice_action(&mut s, g, a, &entry, &win, &stt_tx);
+                voice_action(&mut s, g, a, &entry, &win, ptt.as_mut());
                 region = true;
             }
         }
+        let text = entry.text().trim().to_string();
+        let settled = changed.get().is_some_and(|t| t.elapsed() >= SETTLE);
         let req = request.take();
         if s.gesture.is_some() {
-            let done = s.final_text.is_some() || s.wait.is_some_and(|w| w.elapsed() >= TRANSCRIBE);
-            let text = match s.final_text.take() {
-                Some(t) if !t.trim().is_empty() => t.trim().to_string(),
-                _ => entry.text().trim().to_string(),
-            };
-            let send = req == Some(true) || (s.wait.is_some() && done);
-            let close = req == Some(false);
+            let send = req == Some(true)
+                || s.wait.is_some_and(|w| !w.discard && !text.is_empty() && settled);
+            let close = req == Some(false)
+                || s.wait.is_some_and(|w| w.since.elapsed() >= if w.discard { Duration::from_millis(1500) } else { TRANSCRIBE });
             if send && !text.is_empty() {
                 let line = serde_json::json!({ "task": text }).to_string();
                 for id in s.listeners.clone() {
@@ -374,14 +353,14 @@ fn build(app: &gtk4::Application) {
                 }
                 s.bubble = format!("\u{201c}{text}\u{201d}");
                 s.shown_until = Some(Instant::now() + Duration::from_secs(10));
-                close_box(&mut s, &entry, &win);
+                close_box(&mut s, &entry, &win, ptt.as_mut());
                 region = true;
             } else if close || send {
-                if !close {
+                if s.wait.is_some_and(|w| !w.discard) && req.is_none() {
                     s.bubble = "I didn't catch that.".into();
                     s.shown_until = Some(Instant::now() + Duration::from_secs(4));
                 }
-                close_box(&mut s, &entry, &win);
+                close_box(&mut s, &entry, &win, ptt.as_mut());
                 region = true;
             }
         }
@@ -417,34 +396,30 @@ fn build(app: &gtk4::Application) {
 }
 
 /// voice_action applies a step of the key gesture.
-fn voice_action(s: &mut State, g: Gesture, a: Action, entry: &gtk4::Entry, win: &gtk4::ApplicationWindow, tx: &mpsc::Sender<Event>) {
+fn voice_action(s: &mut State, g: Gesture, a: Action, entry: &gtk4::Entry, win: &gtk4::ApplicationWindow, ptt: Option<&mut voice::Ptt>) {
     let was = s.gesture;
     s.gesture = Some(g);
+    let set = |down: bool| {
+        if let Some(p) = ptt {
+            p.set(down);
+        }
+    };
     match a {
         Action::Start => {
+            set(true);
             s.wait = None;
-            s.final_text = None;
             entry.set_text("");
             entry.set_placeholder_text(Some("Listening\u{2026} let go of the key to send"));
             entry.set_visible(true);
-            // the box takes the keyboard for Esc, Enter and typed corrections
+            // Wispr types into the focused text field
             win.set_keyboard_mode(KeyboardMode::Exclusive);
             entry.grab_focus();
-            s.stt_run += 1;
-            if s.stt.is_none() {
-                match start_stt(tx.clone()) {
-                    Ok(child) => s.stt = Some(child),
-                    Err(e) => entry.set_placeholder_text(Some(&format!("No speech to text ({e}): type the task and press Enter"))),
-                }
-            }
-            let line = format!("start {}", s.stt_run);
-            stt_command(s, &line);
         }
-        Action::Send => {
-            stt_command(s, "stop"); // offstage-stt then sends the final text
-            s.wait = Some(Instant::now());
+        Action::Send | Action::Cancel => {
+            set(false);
+            s.wait = Some(Wait { since: Instant::now(), discard: a == Action::Cancel });
+            entry.set_placeholder_text(Some("Transcribing\u{2026}"));
         }
-        Action::Cancel => close_box(s, entry, win),
         Action::None => {
             if g == Gesture::HandsFree && was != Some(Gesture::HandsFree) {
                 entry.set_placeholder_text(Some("Hands-free: tap the Copilot key to send"));
@@ -453,41 +428,13 @@ fn voice_action(s: &mut State, g: Gesture, a: Action, entry: &gtk4::Entry, win: 
     }
 }
 
-/// start_stt runs offstage-stt, which keeps its model loaded, and passes
-/// its lines on as Event::Stt.
-fn start_stt(tx: mpsc::Sender<Event>) -> std::io::Result<std::process::Child> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("offstage-stt").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let out = child.stdout.take().expect("piped stdout");
-    std::thread::spawn(move || {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                if tx.send(Event::Stt(v)).is_err() {
-                    return;
-                }
-            }
-        }
-        let _ = tx.send(Event::SttGone);
-    });
-    Ok(child)
-}
-
-fn stt_command(s: &mut State, line: &str) {
-    if let Some(stdin) = s.stt.as_mut().and_then(|c| c.stdin.as_mut()) {
-        let _ = writeln!(stdin, "{line}");
+/// close_box hides the text box and gives the keyboard back.
+fn close_box(s: &mut State, entry: &gtk4::Entry, win: &gtk4::ApplicationWindow, ptt: Option<&mut voice::Ptt>) {
+    if let Some(p) = ptt {
+        p.set(false);
     }
-}
-
-/// close_box hides the text box, stops listening and gives the keyboard
-/// back.
-fn close_box(s: &mut State, entry: &gtk4::Entry, win: &gtk4::ApplicationWindow) {
-    if s.wait.is_none() {
-        stt_command(s, "stop");
-    }
-    s.stt_run += 1; // drop what the stopped run still sends
     s.gesture = None;
     s.wait = None;
-    s.final_text = None;
     entry.set_visible(false);
     entry.set_text("");
     win.set_keyboard_mode(KeyboardMode::None);
