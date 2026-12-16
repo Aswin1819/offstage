@@ -191,11 +191,20 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 		args["source"] = "mixed"
 	}
 	logCall(o.Log, name, args)
+	if name == "steps" || name == "click" {
+		if err := o.Overlay.Acquire(ctx); err != nil {
+			return []block{{"type": "text", "text": err.Error()}}, true
+		}
+		defer o.Overlay.Release()
+	}
 	switch name {
 	case "click":
 		x, _ := args["x"].(float64)
 		y, _ := args["y"].(float64)
 		o.Overlay.Click(x, y)
+		if o.Overlay != nil {
+			time.Sleep(Glide) // let the human see where the agent clicks
+		}
 	case "steps":
 		o.Overlay.Say(strings.ReplaceAll(strings.TrimSpace(fmt.Sprint(args["steps"])), "\n", "  ·  "))
 	case "screenshot":

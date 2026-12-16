@@ -2,8 +2,10 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,6 +70,31 @@ func TestOverlayProtocol(t *testing.T) {
 	default:
 		t.Fatal("Ask took the Stop away from the run")
 	}
+	// the agent waits for the overlay's grant before it acts
+	done := make(chan error, 1)
+	go func() { done <- ov.Acquire(context.Background()) }()
+	for got := <-lines; got != `{"acquire":true}`; got = <-lines {
+		if !strings.HasPrefix(got, `{"ask"`) {
+			t.Fatalf("line %q, want acquire", got)
+		}
+	}
+	select {
+	case <-done:
+		t.Fatal("Acquire returned before the grant")
+	case <-time.After(100 * time.Millisecond):
+	}
+	conn.Write([]byte("{\"granted\":true}\n"))
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Acquire did not return after the grant")
+	}
 	var none *Overlay
 	none.Say("nothing") // a nil overlay does nothing
+	if err := none.Acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -2,10 +2,12 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Overlay talks to offstage-overlay (contrib/overlay), which draws the
@@ -14,6 +16,7 @@ import (
 type Overlay struct {
 	conn    net.Conn
 	answers chan bool
+	granted chan struct{}
 	Stopped chan struct{} // gets a value when the human presses Stop
 	Tasks   chan string   // tasks that the human spoke or typed into the overlay
 	Done    chan struct{} // closed when the overlay goes away
@@ -33,16 +36,17 @@ func DialOverlay(path string) (*Overlay, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &Overlay{conn: conn, answers: make(chan bool, 1), Stopped: make(chan struct{}, 1),
+	o := &Overlay{conn: conn, answers: make(chan bool, 1), granted: make(chan struct{}, 1), Stopped: make(chan struct{}, 1),
 		Tasks: make(chan string, 4), Done: make(chan struct{})}
 	go func() {
 		defer close(o.Done)
 		sc := bufio.NewScanner(conn)
 		for sc.Scan() {
 			var m struct {
-				Answer string `json:"answer"`
-				Stop   bool   `json:"stop"`
-				Task   string `json:"task"`
+				Answer  string `json:"answer"`
+				Stop    bool   `json:"stop"`
+				Task    string `json:"task"`
+				Granted bool   `json:"granted"`
 			}
 			if json.Unmarshal(sc.Bytes(), &m) != nil {
 				continue
@@ -52,6 +56,12 @@ func DialOverlay(path string) (*Overlay, error) {
 			}
 			if m.Answer != "" {
 				o.answers <- m.Answer == "yes"
+			}
+			if m.Granted {
+				select {
+				case o.granted <- struct{}{}:
+				default:
+				}
 			}
 			if m.Task != "" {
 				select {
@@ -99,6 +109,29 @@ func (o *Overlay) Ask(q string) bool {
 		return false
 	}
 }
+
+// Glide is how long the overlay's cursor takes to reach a point.
+const Glide = 700 * time.Millisecond
+
+// Acquire waits until the agent may act on the screen: the overlay's text
+// box must not hold the keyboard while Wispr types into it. It gives up
+// after 15 s, so an old overlay cannot block the agent.
+func (o *Overlay) Acquire(ctx context.Context) error {
+	if o == nil {
+		return nil
+	}
+	o.send(map[string]any{"acquire": true})
+	select {
+	case <-o.granted:
+	case <-time.After(15 * time.Second):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
+}
+
+// Release ends the action that Acquire allowed.
+func (o *Overlay) Release() { o.send(map[string]any{"release": true}) }
 
 // Listen asks the overlay to take spoken or typed tasks from the human,
 // and to stay open while this connection lasts.
