@@ -329,6 +329,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 				}
 				if b["name"] == "hotkey" && o.Hotkey != nil {
 					content, isErr := hotkey(ctx, cs, &o, args)
+					content = captchaHandoff(ctx, cs, o, "hotkey", content)
 					results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": content, "is_error": isErr})
 					continue
 				}
@@ -383,6 +384,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 				default:
 					content, isErr = call(ctx, cs, o, fmt.Sprint(b["name"]), args)
 				}
+				content = captchaHandoff(ctx, cs, o, fmt.Sprint(b["name"]), content)
 				results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "content": content, "is_error": isErr})
 			}
 		}
