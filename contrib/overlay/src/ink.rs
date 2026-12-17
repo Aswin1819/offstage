@@ -25,9 +25,9 @@ pub struct Ink {
 impl Ink {
     /// parse reads the marks of an ink message; o is the overlay's place on
     /// the screen. The first mark starts at start.
-    pub fn parse(list: &[Value], o: (f64, f64), start: Instant) -> Vec<Ink> {
+    pub fn parse(list: &[Value], o: (f64, f64), start: Instant, avoid: &[Rect]) -> Vec<Ink> {
         let f = |v: &Value| v.as_f64();
-        list.iter()
+        let mut ink: Vec<Ink> = list.iter()
             .enumerate()
             .map(|(i, m)| Ink {
                 kind: m["kind"].as_str().unwrap_or("highlight").into(),
@@ -43,7 +43,11 @@ impl Ink {
                 },
                 at: start + Duration::from_secs_f64(STAGGER * i as f64),
             })
-            .collect()
+            .collect();
+        for i in ink.iter_mut().filter(|i| i.kind == "arrow" && !i.boxes.is_empty()) {
+            i.points = arrow_to(&i.boxes, avoid);
+        }
+        ink
     }
 
     /// The path the pen draws, in order. Text marks have one per line.
@@ -61,7 +65,7 @@ impl Ink {
                 let (x0, y0) = self.boxes.iter().fold((f64::MAX, f64::MAX), |a, b| (a.0.min(b.0), a.1.min(b.1)));
                 let (x1, y1) = self.boxes.iter().fold((f64::MIN, f64::MIN), |a, b| (a.0.max(b.0 + b.2), a.1.max(b.1 + b.3)));
                 let (x, y, w, h) = (x0, y0, x1 - x0, y1 - y0);
-                vec![ring(x + w / 2.0, y + h / 2.0, w / 2.0 + 16.0, h / 2.0 + 12.0)]
+                vec![ring(x + w / 2.0, y + h / 2.0, w / 2.0 + 12.0, h / 2.0 + 6.0)]
             }
             "circle" if p.len() == 1 => vec![ring(p[0].0, p[0].1, 34.0, 34.0)],
             "circle" if p.len() >= 2 => {
@@ -70,12 +74,6 @@ impl Ink {
             }
             "box" if p.len() >= 2 => vec![rect(corners(p[0], p[1]))],
             "box" if p.len() == 1 => vec![rect((p[0].0 - 30.0, p[0].1 - 22.0, 60.0, 44.0))],
-            "arrow" if !self.boxes.is_empty() => {
-                // from the left to the start of the words, or from below
-                // when they start at the screen's left edge
-                let (x, y, w, h) = self.boxes[0];
-                vec![if x > 110.0 { shorten(&[(x - 100.0, y + h / 2.0 + 56.0), (x - 2.0, y + h / 2.0)]) } else { shorten(&[(x + w / 2.0 + 70.0, y + h + 90.0), (x + w / 2.0, y + h + 2.0)]) }]
-            }
             "arrow" if p.len() == 1 => vec![shorten(&[(p[0].0 + 120.0, p[0].1 + 84.0), p[0]])],
             "arrow" if p.len() >= 2 => vec![shorten(&p[..2])],
             "line" | "path" => vec![p.clone()],
@@ -197,6 +195,30 @@ impl Ink {
     }
 }
 
+/// arrow_to picks where an arrow to words comes from: the side whose
+/// shaft crosses the least text, so that it does not point at the wrong
+/// line. It returns the shaft's two ends.
+fn arrow_to(boxes: &[Rect], avoid: &[Rect]) -> Vec<(f64, f64)> {
+    let (x, y, _, h) = boxes[0];
+    let (lx, ly, lw, lh) = boxes[boxes.len() - 1];
+    let sides = [
+        [(x - 120.0, y + h / 2.0 + 28.0), (x - 4.0, y + h / 2.0)],             // from the left
+        [(lx + lw + 120.0, ly + lh / 2.0 + 28.0), (lx + lw + 4.0, ly + lh / 2.0)], // from the right
+        [(x + 80.0, y + h + 100.0), (x + 20.0, y + h + 3.0)],                 // from below
+        [(x + 80.0, y - 100.0), (x + 20.0, y - 3.0)],                         // from above
+    ];
+    let mine = |p: (f64, f64)| boxes.iter().any(|&b| inside((b.0 - 6.0, b.1 - 6.0, b.2 + 12.0, b.3 + 12.0), p.0, p.1));
+    let cost = |s: &[(f64, f64); 2]| -> f64 {
+        (0..=30)
+            .map(|i| i as f64 / 30.0)
+            .map(|k| (s[0].0 + (s[1].0 - s[0].0) * k, s[0].1 + (s[1].1 - s[0].1) * k))
+            .map(|p| if p.0 < 0.0 || p.1 < 0.0 { 10.0 } else if !mine(p) && avoid.iter().any(|&b| inside(b, p.0, p.1)) { 1.0 } else { 0.0 })
+            .sum()
+    };
+    let best = sides.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))).unwrap();
+    shorten(best)
+}
+
 /// pill draws a label in a dark rounded box with a coloured edge.
 fn pill(cr: &Context, x: f64, y: f64, text: &str, col: (f64, f64, f64), a: f64) {
     let w = advance(cr, text) + 20.0;
@@ -259,12 +281,21 @@ mod tests {
     fn parse_moves_marks_to_the_overlay() {
         let v: Value = serde_json::from_str(r#"[{"kind":"underline","boxes":[[110,220,50,20]]},{"kind":"arrow","points":[[5,6],[50,60]],"label":"here"}]"#).unwrap();
         let now = Instant::now();
-        let ink = Ink::parse(v.as_array().unwrap(), (100.0, 200.0), now);
+        let ink = Ink::parse(v.as_array().unwrap(), (100.0, 200.0), now, &[]);
         assert_eq!(ink[0].boxes, vec![(10.0, 20.0, 50.0, 20.0)]);
         assert_eq!(ink[0].strokes(), vec![vec![(10.0, 42.0), (60.0, 42.0)]]);
         assert!(ink[1].at > now && ink[1].points[0] == (-95.0, -194.0));
         let v: Value = serde_json::from_str(r#"[{"kind":"circle","boxes":[[0,0,40,20]]}]"#).unwrap();
-        let b = Ink::parse(v.as_array().unwrap(), (0.0, 0.0), now)[0].bounds(); // the ring is sampled
-        assert!((b.0 + 16.0).abs() < 0.1 && (b.2 - 72.0).abs() < 0.1 && (b.3 - 44.0).abs() < 0.1, "{b:?}");
+        let b = Ink::parse(v.as_array().unwrap(), (0.0, 0.0), now, &[])[0].bounds(); // the ring is sampled
+        assert!((b.0 + 12.0).abs() < 0.1 && (b.2 - 64.0).abs() < 0.1 && (b.3 - 32.0).abs() < 0.1, "{b:?}");
+    }
+
+    #[test]
+    fn arrow_comes_from_the_empty_side() {
+        // text to the left of and under the words; empty space to the right
+        let words = [(300.0, 100.0, 80.0, 20.0)];
+        let text = [(0.0, 100.0, 290.0, 20.0), (0.0, 120.0, 400.0, 20.0), (0.0, 80.0, 700.0, 20.0)];
+        let p = arrow_to(&words, &text);
+        assert!(p[1].0 > 380.0, "{p:?}");
     }
 }

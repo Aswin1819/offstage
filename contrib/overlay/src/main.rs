@@ -587,7 +587,8 @@ fn build(app: &gtk4::Application) {
                             }
                             let now = Instant::now();
                             let start = s.ink.last().map_or(now, |i| (i.at + Duration::from_secs_f64(ink::STAGGER)).max(now));
-                            s.ink.extend(ink::Ink::parse(list, o, start));
+                            let new = ink::Ink::parse(list, o, start, &s.avoid);
+                            s.ink.extend(new);
                         }
                         Some(Value::Null) if !s.ink.is_empty() => {
                             s.ink_closing.get_or_insert(Instant::now());
