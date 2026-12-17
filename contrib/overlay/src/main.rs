@@ -11,7 +11,7 @@
 //!   {"say":"text"}     bubble next to the agent cursor ("" hides it)
 //!   {"ask":"text"}     approval card; the reply line is {"answer":"yes"|"no"}
 //!   {"show":{"title":"..","text":"..","image":"/path.png"}}
-//!                      a panel with a close button; null closes it
+//!                      a panel with a close button; null fades it out
 //!   {"quit":true}
 //!   {"listen":true}    this client takes tasks: the Copilot key opens a
 //!                      text box, Wispr Flow types into it, and the overlay
@@ -59,6 +59,9 @@ const MARK: f64 = 6.0;
 const TRAIL: f64 = 0.8;
 const RING: f64 = 1.0;
 const POP: f64 = 0.45; // the agent and the bubble pop in
+const PANEL_IN: f64 = 0.28; // the panel slides in
+const PANEL_OUT: f64 = 0.16; // and out, faster
+const CARD_IN: f64 = 0.24;
 const FADE: f64 = 0.35; // and fade out
 static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
@@ -155,6 +158,15 @@ struct State {
     bubble_since: Option<Instant>,
     shown: bool,
     panel: Option<Panel>,
+    panel_at: Option<Instant>,      // the panel opened then
+    panel_closing: Option<Instant>, // the close button was pressed then
+    close_down: bool,               // the pointer is down on the close button
+    bubble_old: String,             // the words before the last change: they fade out
+    bubble_wh: (f64, f64),          // the bubble's size now: it morphs to the new words
+    bubble_goal: std::cell::Cell<(f64, f64)>, // the size the words need; draw measures it
+    bubble_vel: (f64, f64),         // the bubble glides after the cursor on a spring
+    ask_at: Option<Instant>,        // the card opened then
+    card_down: Option<bool>,        // the pointer is down on a card button: true is yes
 }
 
 /// Panel is what the agent shows the human: a title, text in a fixed-width
@@ -207,6 +219,9 @@ impl State {
     }
     /// close is the panel's close button.
     fn close(&self) -> Option<(f64, f64, f64, f64)> {
+        if self.panel_closing.is_some() {
+            return None;
+        }
         self.panel().map(|((x, y, w, _), _)| (x + w - 40.0, y + 10.0, 30.0, 30.0))
     }
     fn pill(&self) -> (f64, f64, f64, f64) {
@@ -265,6 +280,7 @@ impl State {
     /// animating is true while anything on the overlay moves or shows.
     fn animating(&self, now: Instant) -> bool {
         self.visible(now) > 0.0 || self.voice.auto || !self.rings.is_empty() || !self.sparks.is_empty() || !self.trail.is_empty() || !self.marks.is_empty() || self.ask.is_some()
+            || self.panel_closing.is_some() || since(self.panel_at, now) < 0.4
     }
     fn send(&mut self, client: usize, line: &str) {
         if let Some(Some(s)) = self.clients.get_mut(client) {
@@ -386,7 +402,7 @@ fn build(app: &gtk4::Application) {
     let press = gtk4::GestureClick::new();
     let write = Rc::new(Cell::new(false)); // the orb was clicked: open the box
     {
-        let (state, win, write) = (state.clone(), win.clone(), write.clone());
+        let (state, write) = (state.clone(), write.clone());
         press.connect_pressed(move |_, _, x, y| {
             let mut s = state.borrow_mut();
             if s.resting() && inside(s.orb(), x, y) {
@@ -395,27 +411,29 @@ fn build(app: &gtk4::Application) {
             if inside(s.pill(), x, y) {
                 stop(&mut s, "Stopped.");
             }
-            if s.close().is_some_and(|c| inside(c, x, y)) {
-                (s.panel, s.blank) = (None, false); // draw once more to clear it
-                drop(s);
-                input_region(&win, &state.borrow());
-                return;
+            // buttons sink while pressed and act on release
+            s.close_down = s.close().is_some_and(|c| inside(c, x, y));
+            s.card_down = s.ask.as_ref().and_then(|_| card_button(&s, x, y));
+            s.blank = false;
+        });
+    }
+    {
+        let (state, win) = (state.clone(), win.clone());
+        press.connect_released(move |_, _, x, y| {
+            let mut s = state.borrow_mut();
+            let (close, card) = (std::mem::take(&mut s.close_down), s.card_down.take());
+            s.blank = false;
+            if close && s.close().is_some_and(|c| inside(c, x, y)) {
+                s.panel_closing = Some(Instant::now());
             }
-            if let Some((_, client)) = s.ask.clone() {
-                let (cx, cy, _, ch) = s.card();
-                let row = cy + ch - 46.0;
-                let answer = if inside((cx + 20.0, row, 160.0, 32.0), x, y) {
-                    "yes"
-                } else if inside((cx + 200.0, row, 160.0, 32.0), x, y) {
-                    "no"
-                } else {
-                    return;
-                };
-                s.send(client, &format!(r#"{{"answer":"{answer}"}}"#));
-                (s.ask, s.ask_until) = (None, None);
-                drop(s);
-                input_region(&win, &state.borrow());
+            if let (Some(yes), Some((_, client))) = (card, s.ask.clone()) {
+                if card_button(&s, x, y) == Some(yes) {
+                    s.send(client, &format!(r#"{{"answer":"{}"}}"#, if yes { "yes" } else { "no" }));
+                    (s.ask, s.ask_until) = (None, None);
+                }
             }
+            drop(s);
+            input_region(&win, &state.borrow());
         });
     }
     area.add_controller(press);
@@ -554,12 +572,16 @@ fn build(app: &gtk4::Application) {
                     if let Some(t) = m["say"].as_str() {
                         say(&mut s, t);
                     }
-                    if m.get("show").is_some() {
-                        (s.panel, s.blank) = (Panel::new(&m["show"]), false);
+                    if m.get("show").is_some_and(Value::is_null) && s.panel.is_some() {
+                        s.panel_closing.get_or_insert(Instant::now()); // fade it out
+                    } else if m.get("show").is_some() {
+                        (s.panel, s.blank, s.panel_closing) = (Panel::new(&m["show"]), false, None);
+                        s.panel_at = Some(Instant::now());
                         region = true;
                     }
                     if let Some(t) = m["ask"].as_str() {
                         s.ask = Some((t.into(), id));
+                        s.ask_at = Some(Instant::now());
                         s.ask_until = m["countdown"].as_f64().map(|n| Instant::now() + Duration::from_secs_f64(n.clamp(1.0, 30.0)));
                         region = true;
                     }
@@ -629,7 +651,7 @@ fn frame(s: &mut State, now: Instant) {
         let k = (now.duration_since(t).as_secs_f64() / look().glide).min(1.0);
         moving = k < 1.0;
         // ease in and out, on a gentle curve to the side
-        let k = if k < 0.5 { 4.0 * k * k * k } else { 1.0 - (-2.0 * k + 2.0).powi(3) / 2.0 };
+        let k = ease_in_out(k);
         let (a, b) = (s.from, s.to);
         let c = ((a.0 + b.0) / 2.0 - (b.1 - a.1) * 0.2, (a.1 + b.1) / 2.0 + (b.0 - a.0) * 0.2);
         let q = |p0: f64, p1: f64, p2: f64| (1.0 - k) * (1.0 - k) * p0 + 2.0 * (1.0 - k) * k * p1 + k * k * p2;
@@ -639,13 +661,11 @@ fn frame(s: &mut State, now: Instant) {
         s.pos = s.rest(); // no task yet: start in the corner
     }
     let (x, y) = s.pos;
-    let calm = gtk4::Settings::default().is_some_and(|g| !g.is_gtk_enable_animations());
+    let calm = calm();
     if moving && s.shown {
         s.trail.push((x, y, now));
-        if !calm {
-            for _ in 0..2 {
-                s.spark(x, y, 40.0, 0.7, 2.6);
-            }
+        if !calm && s.frames % 2 == 0 {
+            s.spark(x, y, 28.0, 0.6, 2.2); // a light dusting, not a fountain
         }
     }
     s.trail.retain(|p| now.duration_since(p.2).as_secs_f64() < TRAIL);
@@ -658,8 +678,8 @@ fn frame(s: &mut State, now: Instant) {
         }
     }
     for (bx, by) in bursts {
-        for _ in 0..if calm { 0 } else { 22 } {
-            s.spark(bx, by, 190.0, 0.9, 3.2);
+        for _ in 0..if calm { 0 } else { 14 } {
+            s.spark(bx, by, 150.0, 0.8, 2.8);
         }
     }
     s.rings.retain(|r| now.saturating_duration_since(r.2).as_secs_f64() < RING + 0.2);
@@ -672,10 +692,55 @@ fn frame(s: &mut State, now: Instant) {
     }
     s.sparks.retain(|p| now.duration_since(p.born).as_secs_f64() < p.life);
     s.marks.retain(|m| now.duration_since(m.4).as_secs_f64() < MARK);
-    // the bubble follows the cursor with a soft lag
-    let target = (x + 26.0, y + 20.0);
-    let k = 1.0 - (-9.0 * dt).exp();
-    s.bubble_at = Some(s.bubble_at.map_or(target, |b| (b.0 + (target.0 - b.0) * k, b.1 + (target.1 - b.1) * k)));
+    if s.panel_closing.is_some() && since(s.panel_closing, now) >= PANEL_OUT {
+        (s.panel, s.panel_closing, s.blank) = (None, None, false);
+    }
+    // the bubble morphs to the size its words need
+    let goal = s.bubble_goal.get();
+    let k = 1.0 - (-16.0 * dt).exp();
+    s.bubble_wh = if s.bubble_wh.0 == 0.0 || calm { goal } else { (s.bubble_wh.0 + (goal.0 - s.bubble_wh.0) * k, s.bubble_wh.1 + (goal.1 - s.bubble_wh.1) * k) };
+    // and glides after the cursor on a spring, clear of the panel, the
+    // card and the Stop pill
+    let target = bubble_spot(s, (x + 26.0, y + 20.0));
+    let Some(b) = s.bubble_at else {
+        s.bubble_at = Some(target);
+        return;
+    };
+    let (stiff, damp) = (220.0, 2.0 * 220f64.sqrt()); // critically damped: no overshoot
+    let acc = |p: f64, v: f64, t: f64| stiff * (t - p) - damp * v;
+    s.bubble_vel.0 += acc(b.0, s.bubble_vel.0, target.0) * dt;
+    s.bubble_vel.1 += acc(b.1, s.bubble_vel.1, target.1) * dt;
+    s.bubble_at = Some((b.0 + s.bubble_vel.0 * dt, b.1 + s.bubble_vel.1 * dt));
+}
+
+/// bubble_spot moves the bubble's place off the panel, the card and the
+/// Stop pill, and keeps it on the screen.
+fn bubble_spot(s: &State, (mut x, mut y): (f64, f64)) -> (f64, f64) {
+    let (w, h) = s.bubble_wh;
+    let mut keep_out = vec![s.pill()];
+    if let Some((p, _)) = s.panel() {
+        keep_out.push(p);
+    }
+    if s.ask.is_some() {
+        keep_out.push(s.card());
+    }
+    for m in &s.marks {
+        keep_out.push((m.0 - 44.0, m.1 - 44.0, 88.0, 116.0)); // the circle and its label
+    }
+    let hits = |x: f64, y: f64, r: (f64, f64, f64, f64)| x < r.0 + r.2 + 8.0 && x + w > r.0 - 8.0 && y < r.1 + r.3 + 8.0 && y + h > r.1 - 8.0;
+    for r in keep_out {
+        if hits(x, y, r) {
+            // below it when there is room, else beside it
+            if r.1 + r.3 + 12.0 + h < s.size.1 {
+                y = r.1 + r.3 + 12.0;
+            } else if r.0 - w - 12.0 > 0.0 {
+                x = r.0 - w - 12.0;
+            } else {
+                x = r.0 + r.2 + 12.0;
+            }
+        }
+    }
+    (x.min(s.size.0 - w - 10.0).max(10.0), y.min(s.size.1 - h - 10.0).max(10.0))
 }
 
 /// apply carries out the effects of a voice step.
@@ -741,7 +806,7 @@ fn stop(s: &mut State, why: &str) {
 
 fn say(s: &mut State, text: &str) {
     if s.bubble != text {
-        s.bubble = text.into();
+        s.bubble_old = std::mem::replace(&mut s.bubble, text.into());
         s.bubble_since = Some(Instant::now());
     }
 }
@@ -794,11 +859,24 @@ fn input_region(win: &gtk4::ApplicationWindow, s: &State) {
         if s.ask.is_some() {
             let _ = region.union_rectangle(&rect(s.card()));
         }
-        if let Some((p, _)) = s.panel() {
+        if let (Some((p, _)), None) = (s.panel(), s.panel_closing) {
             let _ = region.union_rectangle(&rect(p));
         }
     }
     surface.set_input_region(Some(&region));
+}
+
+/// card_button names the card button at x, y: true is yes.
+fn card_button(s: &State, x: f64, y: f64) -> Option<bool> {
+    let (cx, cy, _, ch) = s.card();
+    let row = cy + ch - 46.0;
+    if inside((cx + 20.0, row, 160.0, 32.0), x, y) {
+        Some(true)
+    } else if inside((cx + 200.0, row, 160.0, 32.0), x, y) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 fn rgba(cr: &Context, (r, g, b): (f64, f64, f64), a: f64) {
@@ -840,6 +918,43 @@ fn mix(k: f64) -> (f64, f64, f64) {
     let k = k.clamp(0.0, 1.0);
     let (a, b) = (look().a, look().b);
     (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k)
+}
+
+/// bezier is the CSS cubic-bezier(x1, y1, x2, y2) easing at time t.
+fn bezier(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |a: f64, b: f64, u: f64| 3.0 * a * u * (1.0 - u).powi(2) + 3.0 * b * u * u * (1.0 - u) + u.powi(3);
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..30 {
+        let mid = (lo + hi) / 2.0;
+        if f(x1, x2, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    f(y1, y2, (lo + hi) / 2.0)
+}
+
+/// ease_out is for things that enter or leave.
+fn ease_out(t: f64) -> f64 {
+    bezier(0.23, 1.0, 0.32, 1.0, t)
+}
+
+/// ease_in_out is for things that move across the screen.
+fn ease_in_out(t: f64) -> f64 {
+    bezier(0.77, 0.0, 0.175, 1.0, t)
+}
+
+/// calm is true when the desktop asks for less motion: things then fade,
+/// and nothing grows, slides or bursts.
+fn calm() -> bool {
+    gtk4::Settings::default().is_some_and(|g| !g.is_gtk_enable_animations())
+}
+
+/// since returns the seconds from t to now, or a large number without t.
+fn since(t: Option<Instant>, now: Instant) -> f64 {
+    t.map_or(99.0, |t| now.saturating_duration_since(t).as_secs_f64())
 }
 
 /// back eases out past 1 and settles: a soft pop.
@@ -968,7 +1083,20 @@ fn draw_agent(cr: &Context, s: &State, now: Instant, t: f64, vis: f64) {
 
 /// draw_panel draws what the agent shows, with a close button.
 fn draw_panel(cr: &Context, s: &State) {
-    let (Some(p), Some(((x, y, w, h), n)), Some((cx, cy, cw, ch))) = (s.panel.as_ref(), s.panel(), s.close()) else { return };
+    let (Some(p), Some(((x, y, w, h), n))) = (s.panel.as_ref(), s.panel()) else { return };
+    let (cx, cy, cw, ch) = (x + w - 40.0, y + 10.0, 30.0, 30.0);
+    let now = Instant::now();
+    // in: fade, slide down 10 px and grow from 98 %; out: fade and lift
+    let k = ease_out(since(s.panel_at, now) / PANEL_IN);
+    let o = if s.panel_closing.is_some() { 1.0 - ease_out(since(s.panel_closing, now) / PANEL_OUT) } else { 1.0 };
+    let _ = cr.save();
+    if !calm() {
+        let g = 0.98 + 0.02 * k;
+        cr.translate(x + w / 2.0, y - 10.0 * (1.0 - k) - 6.0 * (1.0 - o));
+        cr.scale(g, g);
+        cr.translate(-(x + w / 2.0), -y);
+    }
+    cr.push_group();
     rgba(cr, DARK, 0.95);
     rounded(cr, x, y, w, h, 14.0);
     let _ = cr.fill_preserve();
@@ -984,15 +1112,16 @@ fn draw_panel(cr: &Context, s: &State) {
     rgba(cr, WHITE, 1.0);
     cr.move_to(x + 16.0, y + 34.0);
     let _ = cr.show_text(&p.title);
-    // the close button: a cross in a circle
-    rgba(cr, WHITE, 0.12);
-    cr.arc(cx + cw / 2.0, cy + ch / 2.0, cw / 2.0, 0.0, 2.0 * PI);
+    // the close button: a cross in a circle that sinks while pressed
+    let (press, (mx, my)) = (if s.close_down { 0.9 } else { 1.0 }, (cx + cw / 2.0, cy + ch / 2.0));
+    rgba(cr, WHITE, if s.close_down { 0.22 } else { 0.12 });
+    cr.arc(mx, my, cw / 2.0 * press, 0.0, 2.0 * PI);
     let _ = cr.fill();
     rgba(cr, WHITE, 0.85);
     cr.set_line_width(2.0);
     for (dx, dy) in [(1.0, 1.0), (1.0, -1.0)] {
-        cr.move_to(cx + cw / 2.0 - 6.0 * dx, cy + ch / 2.0 - 6.0 * dy);
-        cr.line_to(cx + cw / 2.0 + 6.0 * dx, cy + ch / 2.0 + 6.0 * dy);
+        cr.move_to(mx - 6.0 * dx * press, my - 6.0 * dy * press);
+        cr.line_to(mx + 6.0 * dx * press, my + 6.0 * dy * press);
     }
     let _ = cr.stroke();
     let mut ty = y + 60.0;
@@ -1010,29 +1139,31 @@ fn draw_panel(cr: &Context, s: &State) {
         cr.move_to(x + 16.0, ty + 14.0 + i as f64 * PANEL_LINE);
         let _ = cr.show_text(l);
     }
+    let _ = cr.pop_group_to_source();
+    let _ = cr.paint_with_alpha(k * o);
+    let _ = cr.restore();
 }
 
-/// draw_bubble pops the agent's words in next to the cursor and types them
-/// out.
+/// draw_bubble shows the agent's words next to the cursor. The first words
+/// pop in; later words morph the box to their size, the old words fade up
+/// and out, and the new ones rise in word by word.
 fn draw_bubble(cr: &Context, s: &State, now: Instant, vis: f64) {
     if s.bubble.is_empty() {
         return;
     }
     cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Normal);
     cr.set_font_size(15.0);
-    let age = s.bubble_since.map_or(9.0, |t| now.duration_since(t).as_secs_f64());
-    let pop = back(age / POP);
-    let f = (age / 0.2).min(1.0) * vis;
     let lines = wrap(cr, &s.bubble, 340.0);
-    let bw = lines.iter().map(|l| advance(cr, l)).fold(0.0, f64::max) + 28.0;
-    let bh = 22.0 * lines.len() as f64 + 18.0;
-    let (ax, ay) = s.bubble_at.unwrap_or((s.pos.0 + 26.0, s.pos.1 + 20.0));
-    let bx = ax.min(s.size.0 - bw - 10.0).max(10.0);
-    let by = ay.min(s.size.1 - bh - 10.0).max(10.0);
+    let goal = (lines.iter().map(|l| advance(cr, l)).fold(0.0, f64::max) + 28.0, 22.0 * lines.len() as f64 + 18.0);
+    s.bubble_goal.set(goal);
+    let (bw, bh) = if s.bubble_wh.0 > 0.0 { s.bubble_wh } else { goal };
+    let (age, calm, first) = (since(s.bubble_since, now), calm(), s.bubble_old.is_empty());
+    let f = vis * if first { ease_out(age / 0.2) } else { 1.0 };
+    let grow = if calm || !first { 1.0 } else { 0.94 + 0.06 * ease_out(age / 0.26) };
+    let (bx, by) = s.bubble_at.unwrap_or((s.pos.0 + 26.0, s.pos.1 + 20.0));
     let _ = cr.save();
-    // grow from the corner nearest the cursor
     cr.translate(bx, by);
-    cr.scale(0.85 + 0.15 * pop, 0.85 + 0.15 * pop);
+    cr.scale(grow, grow);
     for (i, a) in [(3.0, 0.10), (6.0, 0.06), (10.0, 0.03)] {
         rgba(cr, (0.0, 0.0, 0.0), a * f);
         rounded(cr, -i * 0.3, 4.0 - i * 0.3, bw + i * 0.6, bh + i * 0.6, 12.0 + i * 0.3);
@@ -1047,15 +1178,29 @@ fn draw_bubble(cr: &Context, s: &State, now: Instant, vis: f64) {
     edge.add_color_stop_rgba(1.0, b.0, b.1, b.2, 0.95 * f);
     let _ = cr.set_source(&edge);
     cr.set_line_width(1.5);
-    let _ = cr.stroke();
-    // type the words out, about 90 characters a second
-    let mut left = (age * 90.0) as usize;
-    rgba(cr, WHITE, f);
+    let _ = cr.stroke_preserve();
+    cr.clip(); // words stay inside the box while it morphs
+    let out = 1.0 - ease_out(age / 0.14);
+    if !first && out > 0.0 {
+        rgba(cr, WHITE, out * vis);
+        for (i, l) in wrap(cr, &s.bubble_old, 340.0).iter().enumerate() {
+            cr.move_to(14.0, 26.0 + 22.0 * i as f64 - if calm { 0.0 } else { 6.0 * (1.0 - out) });
+            let _ = cr.show_text(l);
+        }
+    }
+    let (space, mut j) = (advance(cr, " "), 0);
+    let lead = if first { 0.04 } else { 0.08 }; // after the old words begin to leave
     for (i, l) in lines.iter().enumerate() {
-        let shown: String = l.chars().take(left).collect();
-        left = left.saturating_sub(l.chars().count() + 1);
-        cr.move_to(14.0, 26.0 + 22.0 * i as f64);
-        let _ = cr.show_text(&shown);
+        let mut x = 14.0;
+        for w in l.split(' ') {
+            let delay = lead + (j as f64 * 0.022).min(0.5);
+            let k = if calm { ((age - lead) / 0.15).clamp(0.0, 1.0) } else { ease_out((age - delay) / 0.26) };
+            rgba(cr, WHITE, k * f);
+            cr.move_to(x, 26.0 + 22.0 * i as f64 + if calm { 0.0 } else { 7.0 * (1.0 - k) });
+            let _ = cr.show_text(w);
+            x += advance(cr, w) + space;
+            j += 1;
+        }
     }
     let _ = cr.restore();
 }
@@ -1138,6 +1283,13 @@ fn draw_card(cr: &Context, s: &State) {
     cr.set_font_size(15.0);
     if let Some((text, _)) = &s.ask {
         let (cx, cy, cw, ch) = s.card();
+        // it rises 14 px into place as it fades in
+        let k = ease_out(since(s.ask_at, Instant::now()) / CARD_IN);
+        let _ = cr.save();
+        if !calm() {
+            cr.translate(0.0, 14.0 * (1.0 - k));
+        }
+        cr.push_group();
         rgba(cr, DARK, 0.96);
         rounded(cr, cx, cy, cw, ch, 14.0);
         let _ = cr.fill_preserve();
@@ -1158,14 +1310,25 @@ fn draw_card(cr: &Context, s: &State) {
             rounded(cr, cx + 14.0, cy + ch - 8.0, (cw - 28.0) * (l / 3.0).min(1.0), 3.0, 1.5);
             let _ = cr.fill();
         }
-        for (bx, label, col) in [(cx + 20.0, go.as_str(), look().a), (cx + 200.0, if left.is_some() { "Cancel" } else { "Deny" }, RED)] {
-            rgba(cr, col, 1.0);
+        for (bx, label, col, yes) in [(cx + 20.0, go.as_str(), look().a, true), (cx + 200.0, if left.is_some() { "Cancel" } else { "Deny" }, RED, false)] {
+            // the pressed button sinks to 96 %
+            let _ = cr.save();
+            if s.card_down == Some(yes) {
+                cr.translate(bx + 80.0, cy + ch - 30.0);
+                cr.scale(0.96, 0.96);
+                cr.translate(-(bx + 80.0), -(cy + ch - 30.0));
+            }
+            rgba(cr, col, if s.card_down == Some(yes) { 0.85 } else { 1.0 });
             rounded(cr, bx, cy + ch - 46.0, 160.0, 32.0, 8.0);
             let _ = cr.fill();
             rgba(cr, DARK, 1.0);
             cr.move_to(bx + 80.0 - advance(cr, label) / 2.0, cy + ch - 25.0);
             let _ = cr.show_text(label);
+            let _ = cr.restore();
         }
+        let _ = cr.pop_group_to_source();
+        let _ = cr.paint_with_alpha(k);
+        let _ = cr.restore();
     }
 }
 
