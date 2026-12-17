@@ -57,6 +57,7 @@ type Options struct {
 	Window   string            // with desktop: the address of the one window to work on
 	Model    string            // haiku, sonnet, opus or a model id
 	Learned  string            // file of facts that the model keeps about the human; see rememberTool
+	Journal  string            // folder of the journal of earlier tasks; see recallTool
 	MaxTurns int               // model calls
 	BaseURL  string            // Messages API base URL
 	Key      string            // sent as x-api-key
@@ -273,7 +274,11 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	}
 	if o.Learned != "" {
 		tools = append([]block{rememberTool}, tools...)
-		sys += fmt.Sprintf(learnedPrompt, readLearned(o.Learned))
+		sys += fmt.Sprintf(learnedPrompt, o.Learned, readLearned(o.Learned))
+	}
+	if o.Journal != "" {
+		tools = append([]block{recallTool}, tools...)
+		sys += fmt.Sprintf(recallPrompt, time.Now().Format("Monday 2006-01-02"))
 	}
 	fails := 0 // turns in a row with a failed tool call
 	for st.Turns < o.MaxTurns {
@@ -361,6 +366,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					content, isErr = schedule(ctx, o, args)
 				case "remember":
 					content, isErr = remember(o, args)
+				case "recall":
+					content, isErr = recall(o, args)
 				case "annotate":
 					content, isErr = annotate(ctx, o, args)
 				case "wait_loaded":

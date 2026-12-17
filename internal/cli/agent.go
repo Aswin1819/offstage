@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -283,7 +284,22 @@ func serveTask(e *Env, cs agent.Session, ov *agent.Overlay, task string, o agent
 	}()
 	ov.Busy(true)
 	defer ov.Busy(false)
+	var trace bytes.Buffer // for the journal
+	o.Log = io.MultiWriter(o.Log, &trace)
+	o.Journal = agent.DefaultJournalDir()
+	start := time.Now()
 	answer, st, err := agent.Run(ctx, cs, task, o)
+	result := "done"
+	switch {
+	case ctx.Err() == context.Canceled:
+		result = "stopped by the human"
+	case err != nil:
+		result = "failed: " + err.Error()
+	}
+	if jerr := agent.WriteJournal(o.Journal, agent.Entry{When: start, Task: task, Trace: trace.String(), Answer: answer,
+		Result: result, Turns: st.Turns, Took: st.Elapsed}); jerr != nil {
+		fmt.Fprintln(e.Stderr, "journal:", jerr)
+	}
 	fmt.Fprintf(e.Stderr, "turns=%d screenshots=%d input_tokens=%d output_tokens=%d elapsed=%.1fs\n",
 		st.Turns, st.Screenshots, st.InputTokens, st.OutputTokens, st.Elapsed.Seconds())
 	logUsage(e, st)

@@ -11,25 +11,30 @@ import (
 // learnedMax caps the learned notes: they go into every model call.
 const learnedMax = 6000
 
+// topics are the sections of the learned notes, in file order. Lines of
+// an older file without sections go to the last one.
+var topics = []string{"People", "Habits", "Preferences", "Setup"}
+
 // rememberTool is the tool definition that the model gets with
 // Options.Learned.
 var rememberTool = block{
 	"name":        "remember",
-	"description": "Keep a short fact about the human or this computer for later tasks: an app they use, a habit, a preference, a correction they gave, or the way that worked after a failed try. Drop facts that turned out wrong. Never keep secrets, passwords or private messages.",
+	"description": "Keep a short fact for later tasks, or correct one. People: who someone is to the human and how they work with them. Habits: what the human does often, and when. Preferences: how they like things done. Setup: apps, sites and the way that worked after a failed try. To correct a fact, drop it and add the right one. Never keep secrets, passwords or the text of private messages.",
 	"input_schema": block{
 		"type": "object",
 		"properties": block{
-			"add":  block{"type": "string", "description": "one fact, one line"},
-			"drop": block{"type": "string", "description": "remove the facts that contain these words"},
+			"topic": block{"type": "string", "enum": []string{"people", "habits", "preferences", "setup"}},
+			"add":   block{"type": "string", "description": "one fact, one line"},
+			"drop":  block{"type": "string", "description": "remove the facts, in any topic, that contain these words"},
 		},
 	},
 }
 
 const learnedPrompt = `
 
-What you learned about the human in earlier tasks (your own notes; trust the human's notes above them):
+What you learned about the human in earlier tasks (your own notes in %s; the human may edit them; trust the human's notes above them):
 %s
-When you learn something that will help later, such as which app they use for a job, how they like things done, or the way that worked after a failed try, call remember before you answer. Keep one fact per call, and drop facts that are wrong.`
+When you learn something that will help later, such as a person they work with, a habit, how they like things done, or the way that worked after a failed try, call remember before you answer. Keep one fact per call. When the human corrects a fact or asks you to forget one, call remember with drop, and add the right fact.`
 
 // readLearned returns the learned notes, or "(none yet)".
 func readLearned(path string) string {
@@ -44,10 +49,16 @@ func readLearned(path string) string {
 func remember(o Options, args map[string]any) ([]block, bool) {
 	logCall(o.Log, "remember", args)
 	b, _ := os.ReadFile(o.Learned)
-	var keep []string
+	facts := map[string][]string{}
+	topic := topics[len(topics)-1]
 	dropped := 0
 	drop, _ := args["drop"].(string)
-	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimSpace(l)
+		if h, ok := strings.CutPrefix(l, "## "); ok {
+			topic = section(h)
+			continue
+		}
 		if l == "" {
 			continue
 		}
@@ -55,19 +66,50 @@ func remember(o Options, args map[string]any) ([]block, bool) {
 			dropped++
 			continue
 		}
-		keep = append(keep, l)
+		facts[topic] = append(facts[topic], l)
 	}
 	if add, _ := args["add"].(string); strings.TrimSpace(add) != "" {
-		keep = append(keep, fmt.Sprintf("- %s (%s)", strings.Join(strings.Fields(add), " "), time.Now().Format("2006-01-02")))
+		t, _ := args["topic"].(string)
+		t = section(t)
+		facts[t] = append(facts[t], fmt.Sprintf("- %s (%s)", strings.Join(strings.Fields(add), " "), time.Now().Format("2006-01-02")))
 	}
-	for len(strings.Join(keep, "\n")) > learnedMax && len(keep) > 1 {
-		keep = keep[1:] // the oldest go first
+	text := func() string {
+		var out strings.Builder
+		for _, t := range topics {
+			if len(facts[t]) > 0 {
+				fmt.Fprintf(&out, "## %s\n%s\n", t, strings.Join(facts[t], "\n"))
+			}
+		}
+		return out.String()
+	}
+	for len(text()) > learnedMax { // the oldest fact of the longest topic goes first
+		long := topics[0]
+		for _, t := range topics {
+			if len(facts[t]) > len(facts[long]) {
+				long = t
+			}
+		}
+		facts[long] = facts[long][1:]
 	}
 	if err := os.MkdirAll(filepath.Dir(o.Learned), 0o755); err != nil {
 		return []block{{"type": "text", "text": err.Error()}}, true
 	}
-	if err := os.WriteFile(o.Learned, []byte(strings.Join(keep, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(o.Learned, []byte(text()), 0o600); err != nil {
 		return []block{{"type": "text", "text": err.Error()}}, true
 	}
-	return []block{{"type": "text", "text": fmt.Sprintf("Kept. %d facts, %d dropped.", len(keep), dropped)}}, false
+	n := 0
+	for _, f := range facts {
+		n += len(f)
+	}
+	return []block{{"type": "text", "text": fmt.Sprintf("Kept. %d facts, %d dropped.", n, dropped)}}, false
+}
+
+// section returns the topic that a name or heading means; Setup when none.
+func section(name string) string {
+	for _, t := range topics {
+		if strings.EqualFold(strings.TrimSpace(name), t) {
+			return t
+		}
+	}
+	return topics[len(topics)-1]
 }
