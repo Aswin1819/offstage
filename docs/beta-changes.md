@@ -6,6 +6,34 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.6 (2026-12-18)
+
+- Bare v0.1.42 rolls out with this build (Linux and Windows). It brings
+  four Bare fixes since v0.1.41:
+  - OFS-101: `browser_act` takes `force: true` for click, dblclick and
+    press on an `aria-disabled` element. A natively disabled control is
+    still refused. Retest: click an `aria-disabled` button with
+    `force: true`.
+  - OFS-11: a click on a target in the window but under a sticky bar
+    scrolls the target clear first. Retest: click a switch under a sticky
+    footer.
+  - OFS-67: an iframe inside a shadow root now loads. Cloudflare Turnstile
+    now creates its challenge frame, but it still returns no token, so a
+    captcha form still cannot be completed.
+  - OFS-80 (Windows): a second `browser_open` on a profile that another
+    session of the same process holds now says so, as on Linux.
+  - Bare also uses less memory in a long idle session.
+- Fix (OFS-103, Linux): the plugin launcher serves the installed build at
+  once and updates in the background. A slow download no longer makes the
+  MCP server miss the 30 s connect timeout. Retest: start a new agent
+  session right after a plugin update.
+- Fix (OFS-111, Windows): `offstage create` now says that it works only on
+  Linux and names the `screen_create` kinds for Windows, instead of
+  `cage_missing`. Retest: run `offstage create` on Windows.
+- The daily beta ping is on again by default (`report.ping`). It sends
+  only the version and the platform. Set `report.ping = false` to turn it
+  off. Reports and the agent rule stay opt-in.
+
 ## v0.11.5-beta.5 (2026-12-17)
 
 - Bare v0.1.41 rolls out with this build (Linux and Windows). Fix
