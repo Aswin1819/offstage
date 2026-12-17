@@ -172,6 +172,8 @@ struct State {
     avoid: Vec<(f64, f64, f64, f64)>, // text on the screen: the bubble and panel keep off it
     bubble_side: usize,             // where the bubble sits next to the cursor; see bubble_spot
     panel_xy: (f64, f64),           // the panel's corner, picked when it opens
+    avoid_gen: u64,                 // counts avoid updates, for spot
+    spot: Option<(String, ((f64, f64), usize))>, // the last bubble place and what it was picked for
 }
 
 /// Panel is what the agent shows the human: a title, text in a fixed-width
@@ -563,6 +565,7 @@ fn build(app: &gtk4::Application) {
                     if let Some(list) = m["avoid"].as_array() {
                         let seen = list.iter().filter_map(|b| Some((b[0].as_f64()? - o.0, b[1].as_f64()? - o.1, b[2].as_f64()?, b[3].as_f64()?))).collect();
                         s.avoid = merge_avoid(&s, seen);
+                        s.avoid_gen += 1;
                         if std::env::var_os("OFFSTAGE_OVERLAY_DEBUG").is_some() {
                             eprintln!("avoid {:?} origin {:?} size {:?}", s.avoid, s.origin, s.size);
                         }
@@ -714,7 +717,22 @@ fn frame(s: &mut State, now: Instant) {
     s.bubble_wh = if s.bubble_wh.0 == 0.0 || calm { goal } else { (s.bubble_wh.0 + (goal.0 - s.bubble_wh.0) * k, s.bubble_wh.1 + (goal.1 - s.bubble_wh.1) * k) };
     // and glides after the cursor on a spring, clear of the panel, the
     // card and the Stop pill
-    let (target, side) = bubble_spot(s, (x, y));
+    // pick the place for where the cursor goes, and only when something
+    // changed: the screen's text can be thousands of boxes
+    let at = if s.moved.is_some() { s.to } else { (x, y) };
+    let key = format!(
+        "{:.0} {:.0} {:.0} {:.0} {} {:?} {:?} {} {}",
+        at.0, at.1, (s.bubble_wh.0 / 8.0).round(), (s.bubble_wh.1 / 8.0).round(), s.avoid_gen,
+        s.panel().map(|p| p.0), s.panel_closing.is_some(), s.ask.is_some(), s.marks.len()
+    );
+    let (target, side) = match &s.spot {
+        Some((k, v)) if *k == key => *v,
+        _ => {
+            let v = bubble_spot(s, at);
+            s.spot = Some((key, v));
+            v
+        }
+    };
     s.bubble_side = side;
     let Some(b) = s.bubble_at else {
         s.bubble_at = Some(target);
