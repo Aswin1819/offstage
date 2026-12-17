@@ -12,12 +12,17 @@
 //!   {"ask":"text"}     approval card; the reply line is {"answer":"yes"|"no"}
 //!   {"show":{"title":"..","text":"..","image":"/path.png"}}
 //!                      a panel with a close button; null fades it out
+//!   {"ink":[{"kind":"highlight","boxes":[[x,y,w,h]],"label":"..","color":"amber"},
+//!           {"kind":"arrow","points":[[x,y],[x,y]]}]}
+//!                      marks that draw in one after another (see ink.rs);
+//!                      null fades them out
 //!   {"avoid":[[x,y,w,h],...]}  where the screen has text: the bubble
 //!                      and the panel keep off it
 //!   {"quit":true}
 //!   {"listen":true}    this client takes tasks: the Copilot key opens a
 //!                      text box, Wispr Flow types into it, and the overlay
-//!                      sends {"task":"text"} (see voice.rs)
+//!                      sends {"task":"text"} (see voice.rs); a lone tap
+//!                      sends {"suggest":true}
 //!   {"busy":bool}      with a listener: a task runs; the agent cursor,
 //!                      bubble and Stop pill hide 10 s after it ends
 //!   {"acquire":true}   ask to act on the screen; the reply {"granted":true}
@@ -905,6 +910,14 @@ fn apply(s: &mut State, fx: Vec<Effect>, entry: &gtk4::Entry, win: &gtk4::Applic
                 say(s, &format!("\u{201c}{text}\u{201d}"));
                 s.shown_until = Some(Instant::now() + Duration::from_secs(10));
             }
+            Effect::Suggest if !s.listeners.is_empty() => {
+                for id in s.listeners.clone() {
+                    s.send(id, r#"{"suggest":true}"#);
+                }
+                say(s, "Looking at your screen\u{2026}");
+                s.shown_until = Some(Instant::now() + Duration::from_secs(10));
+            }
+            Effect::Suggest => {}
             Effect::Grant(id) => s.send(id, r#"{"granted":true}"#),
             Effect::Say(t) => {
                 say(s, t);

@@ -6,8 +6,9 @@
 //!
 //! Hold the key to talk; let go to send. Double-tap for auto mode: the
 //! overlay keeps listening, and each pause ends a sentence that goes to the
-//! agent as a task. Tap again to leave auto mode. A lone short tap sends
-//! nothing; during a task it stops the task. A click on the resting orb
+//! agent as a task. Tap again to leave auto mode. A lone short tap asks
+//! the agent to look at the screen and suggest what to do; during a task it
+//! stops the task. Enter in an empty box asks for suggestions too. A click on the resting orb
 //! opens the box for a typed task.
 //!
 //! The human always wins: during a task, any other key, button, touch or
@@ -109,7 +110,8 @@ pub enum Effect {
     Send(String),
     Grant(usize), // the client may act now
     Say(&'static str),
-    Stop, // a lone tap during a task stops it
+    Stop,    // a lone tap during a task stops it
+    Suggest, // a lone tap with no task: the agent suggests what to do
 }
 
 /// Voice is the state of talking to the agent.
@@ -216,9 +218,12 @@ impl Voice {
         let (g, a) = self.gesture.tick(now);
         self.gesture = g;
         let stop = a == Action::Cancel && self.busy;
+        let suggest = a == Action::Cancel && !self.busy && !self.auto;
         let mut fx = self.act(a);
         if stop {
             fx.push(Effect::Stop);
+        } else if suggest {
+            fx.push(Effect::Suggest);
         }
         if self.auto && self.phase == Phase::Listening && self.heard && self.last_voice.is_some_and(|t| now.duration_since(t) >= PAUSE) {
             fx.extend(self.end(false));
@@ -248,6 +253,10 @@ impl Voice {
             }
             Phase::Writing if esc => fx.extend(self.typed(None)),
             Phase::Writing if enter && !text.trim().is_empty() => fx.extend(self.typed(Some(text.trim().to_string()))),
+            Phase::Writing if enter && !self.busy => {
+                fx.extend(self.typed(None));
+                fx.push(Effect::Suggest);
+            }
             _ => {}
         }
         fx
@@ -452,7 +461,8 @@ mod tests {
         let mut idle = Voice::default();
         idle.key(true, t0);
         idle.key(false, ms(t0, 80));
-        assert!(!idle.tick(ms(t0, 500), "", None, false, false).contains(&Effect::Stop));
+        let fx = idle.tick(ms(t0, 500), "", None, false, false);
+        assert!(!fx.contains(&Effect::Stop) && fx.contains(&Effect::Suggest), "an idle tap asks for suggestions: {fx:?}");
     }
 
     #[test]
