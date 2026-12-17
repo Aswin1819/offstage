@@ -561,10 +561,11 @@ fn build(app: &gtk4::Application) {
                     let o = s.origin.unwrap_or_default();
                     let point = |v: &Value| point(v).map(|(x, y)| (x - o.0, y - o.1));
                     if let Some(list) = m["avoid"].as_array() {
-                        s.avoid = list
-                            .iter()
-                            .filter_map(|b| Some((b[0].as_f64()? - o.0, b[1].as_f64()? - o.1, b[2].as_f64()?, b[3].as_f64()?)))
-                            .collect();
+                        let seen = list.iter().filter_map(|b| Some((b[0].as_f64()? - o.0, b[1].as_f64()? - o.1, b[2].as_f64()?, b[3].as_f64()?))).collect();
+                        s.avoid = merge_avoid(&s, seen);
+                        if std::env::var_os("OFFSTAGE_OVERLAY_DEBUG").is_some() {
+                            eprintln!("avoid {:?} origin {:?} size {:?}", s.avoid, s.origin, s.size);
+                        }
                     }
                     if let Some((x, y)) = point(&m["cursor"]) {
                         s.from = s.pos;
@@ -733,6 +734,33 @@ fn overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> f64 {
     if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
 }
 
+/// own returns what the overlay draws over the screen now.
+fn own(s: &State) -> Vec<(f64, f64, f64, f64)> {
+    let mut r = vec![];
+    if let (Some((x, y)), false) = (s.bubble_at, s.bubble.is_empty()) {
+        r.push((x, y, s.bubble_wh.0, s.bubble_wh.1));
+    }
+    if let Some((p, _)) = s.panel() {
+        r.push(p);
+    }
+    if s.ask.is_some() {
+        r.push(s.card());
+    }
+    r
+}
+
+/// merge_avoid takes the agent's new read of the screen's text. The agent
+/// reads the screen with the overlay on it: under the bubble and the panel
+/// it sees their words, not the text beneath. So there the overlay keeps
+/// what it knew before.
+fn merge_avoid(s: &State, seen: Vec<(f64, f64, f64, f64)>) -> Vec<(f64, f64, f64, f64)> {
+    let mine = own(s);
+    let under = |b: &(f64, f64, f64, f64)| mine.iter().any(|&r| overlap(*b, r) > 0.5 * b.2 * b.3);
+    let mut out: Vec<_> = seen.into_iter().filter(|b| !under(b)).collect();
+    out.extend(s.avoid.iter().filter(|b| under(b)).copied());
+    out
+}
+
 /// covers scores how badly a box covers what matters: the panel, the card,
 /// marks and the Stop pill count most, then text on the screen.
 fn covers(s: &State, r: (f64, f64, f64, f64)) -> f64 {
@@ -747,7 +775,7 @@ fn covers(s: &State, r: (f64, f64, f64, f64)) -> f64 {
         keep_out.push((m.0 - 44.0, m.1 - 44.0, 88.0, 116.0)); // the circle and its label
     }
     let pad = |b: (f64, f64, f64, f64)| (b.0 - 8.0, b.1 - 8.0, b.2 + 16.0, b.3 + 16.0);
-    keep_out.iter().map(|&b| 6.0 * overlap(r, pad(b))).sum::<f64>() + s.avoid.iter().map(|&b| overlap(r, pad(b))).sum::<f64>()
+    keep_out.iter().map(|&b| 6.0 * overlap(r, pad(b))).sum::<f64>() + 5.0 * s.avoid.iter().map(|&b| overlap(r, pad(b))).sum::<f64>() // a few covered words cost more than a long move
 }
 
 /// bubble_spot picks where the bubble sits next to the cursor at x, y: the
@@ -765,6 +793,13 @@ fn bubble_spot(s: &State, (x, y): (f64, f64)) -> ((f64, f64), usize) {
         (x + 26.0, y - 80.0 - h), // further up
         (x - 26.0 - w, y - 80.0 - h),
     ];
+    // when every side covers something, look further out for empty space
+    let mut sides = sides.to_vec();
+    for gy in -8..=14 {
+        for gx in -16..=16 {
+            sides.push((x + 26.0 + gx as f64 * 60.0, y + 20.0 + gy as f64 * 60.0));
+        }
+    }
     let place = |i: usize| {
         let (bx, by) = sides[i];
         (bx.min(s.size.0 - w - 10.0).max(10.0), by.min(s.size.1 - h - 10.0).max(10.0))
@@ -772,7 +807,8 @@ fn bubble_spot(s: &State, (x, y): (f64, f64)) -> ((f64, f64), usize) {
     // a small cost for each step away from the first choice
     let score = |i: usize| {
         let (bx, by) = place(i);
-        covers(s, (bx, by, w, h)) + 40.0 * i as f64
+        let far = if i < 8 { 40.0 * i as f64 } else { 400.0 + 2.0 * ((bx - x).abs() + (by - y).abs()) };
+        covers(s, (bx, by, w, h)) + far
     };
     let best = (0..sides.len()).min_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap_or(0);
     let keep = s.bubble_side.min(sides.len() - 1);
@@ -1390,9 +1426,22 @@ mod tests {
         let ((x, y), side) = bubble_spot(&s, (500.0, 500.0));
         assert_ne!(side, 0);
         assert_eq!(overlap((x, y, 200.0, 40.0), s.avoid[0]), 0.0);
+        // text all around a cursor in the corner: the bubble finds empty space
+        s.avoid = (0..12).map(|i| (0.0, i as f64 * 30.0, 700.0, 24.0)).collect();
+        let ((x, y), _) = bubble_spot(&s, (0.0, 0.0));
+        assert!(s.avoid.iter().all(|&b| overlap((x, y, 200.0, 40.0), b) == 0.0), "at {x},{y}");
         s.avoid = vec![(10.0, 10.0, 600.0, 40.0)]; // a terminal's first line
         s.panel = Some(Panel { title: "t".into(), lines: vec!["a".into()], image: None });
         assert_ne!(panel_spot(&s), (24.0, 24.0), "the panel leaves the text");
+    }
+
+    #[test]
+    fn avoid_keeps_text_under_the_bubble() {
+        let mut s = State { size: (1920.0, 1080.0), bubble_wh: (300.0, 80.0), bubble: "hi".into(), bubble_at: Some((400.0, 10.0)), ..Default::default() };
+        s.avoid = vec![(420.0, 30.0, 100.0, 24.0)]; // text the bubble now hides
+        // the new read sees the bubble's own words there, and text elsewhere
+        let got = merge_avoid(&s, vec![(410.0, 20.0, 120.0, 24.0), (10.0, 500.0, 200.0, 24.0)]);
+        assert_eq!(got, vec![(10.0, 500.0, 200.0, 24.0), (420.0, 30.0, 100.0, 24.0)]);
     }
 
     #[test]
