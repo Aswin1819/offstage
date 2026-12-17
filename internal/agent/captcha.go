@@ -2,13 +2,15 @@ package agent
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 )
 
-// captchaMarks are texts that a human check shows on a page.
-var captchaMarks = []string{"captcha", "i'm not a robot", "i am not a robot", "verify you are human",
-	"verify you're human", "are you a robot", "cf-turnstile", "press and hold to confirm"}
+// captchaName matches the name of a human check widget as the text view
+// quotes it. Only a whole quoted name counts: a chat or a doc that only
+// talks about CAPTCHAs must not pause the agent.
+var captchaName = regexp.MustCompile(`(?i)"(i'?m not a robot|i am not a robot|recaptcha|verify you are human[^"]*|verify you're human[^"]*|[^"]*(hcaptcha|cloudflare) security challenge[^"]*|recaptcha challenge[^"]*|press (and|&) hold[^"]*)"`)
 
 // noScreen names the tools whose result is not the screen.
 var noScreen = map[string]bool{"web": true, "shell": true, "schedule": true, "remember": true,
@@ -23,13 +25,7 @@ func hasCaptcha(view string) bool {
 	if i := strings.Index(view, "Screen now:"); i >= 0 {
 		view = view[i:]
 	}
-	view = strings.ToLower(view)
-	for _, m := range captchaMarks {
-		if strings.Contains(view, m) {
-			return true
-		}
-	}
-	return false
+	return captchaName.MatchString(view)
 }
 
 // captchaHandoff runs when a tool result shows a human check. The agent

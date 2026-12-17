@@ -59,6 +59,16 @@ func TestCaptchaHandoff(t *testing.T) {
 	if got := captchaHandoff(context.Background(), cs, o, "click", view); got[0]["text"] != view[0]["text"] {
 		t.Fatalf("no check, got %v", got)
 	}
+	for _, v := range []string{`[t1] text "Never click a CAPTCHA, the agent waits"`, `[t2] text "I'm not a robot, said Amit in the chat"`} {
+		if hasCaptcha(v) {
+			t.Fatalf("text about a check paused the agent: %s", v)
+		}
+	}
+	for _, v := range []string{`[f1] internal frame "Widget containing a Cloudflare security challenge"`, `[d1] heading "Verify you are human by completing the action below."`, `[f2] frame "reCAPTCHA"`} {
+		if !hasCaptcha(v) {
+			t.Fatalf("missed a check: %s", v)
+		}
+	}
 	tabs := []block{{"type": "text", "text": "tab 1: reCAPTCHA demo [google.com]"}}
 	if got := captchaHandoff(context.Background(), cs, o, "tabs", tabs); len(got) != 1 || looks != 0 {
 		t.Fatalf("tab title paused the agent: %v", got)
