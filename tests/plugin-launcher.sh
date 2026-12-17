@@ -35,6 +35,8 @@ chmod +x "$tmp/home/.local/bin/offstage"
 
 env -i PATH="$tmp/stub:/usr/bin:/bin" HOME="$tmp/home" OFFSTAGE_RELEASE_BASE="file://$tmp/release" OFFSTAGE_BARE_RELEASE_BASE="file://$tmp/release" \
   bash "$tmp/plugin/bin/offstage-mcp" </dev/null >/dev/null 2>"$tmp/err"
+# An installed payload is updated in the background.
+for _ in $(seq 50); do [ "$("$tmp/home/.local/bin/offstage" version)" = "$want" ] && break; sleep 0.2; done
 got=$("$tmp/home/.local/bin/offstage" version)
 if [ "$got" = "$want" ] && [ ! -e "$tmp/go-ran" ]; then echo "PASS the launcher replaces $old with the pinned release $want"
 else echo "FAIL from $old: installed version $got (want $want), go ran: $([ -e "$tmp/go-ran" ] && echo yes || echo no)"; cat "$tmp/err"; exit 1; fi
@@ -51,6 +53,21 @@ env -i PATH="$tmp/stub:/usr/bin:/bin" HOME="$tmp/home" OFFSTAGE_RELEASE_BASE="fi
   bash "$tmp/plugin/bin/offstage-mcp" </dev/null >/dev/null 2>"$tmp/err"
 [ "$before" = "$(sha256sum "$tmp/home/.local/bin/offstage")" ] || { cat "$tmp/err"; exit 1; }
 echo 'PASS a newer beta plugin does not replace a stable installation'
+
+# A client stops a server that does not answer in 30 s. A stalled download
+# must not delay it: the launcher serves the installed payload at once.
+mkdir -p "$tmp/stall" "$tmp/stall-home/.local/bin"
+mkfifo "$tmp/stall/release.tsv"
+printf '#!/bin/sh\n[ "$1" = version ] && echo v0.0.1-beta.1\n[ "$1" = mcp ] && echo served\nexit 0\n' > "$tmp/stall-home/.local/bin/offstage"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/stall-home/.local/bin/bare-mcp"
+cp "$tmp/stall-home/.local/bin/bare-mcp" "$tmp/stall-home/.local/bin/bare-drive"
+chmod +x "$tmp/stall-home/.local/bin/"*
+got=$(env -i PATH="$tmp/stub:/usr/bin:/bin" HOME="$tmp/stall-home" OFFSTAGE_RELEASE_BASE="file://$tmp/stall" OFFSTAGE_BARE_RELEASE_BASE="file://$tmp/stall" \
+  timeout 10 bash "$tmp/plugin/bin/offstage-mcp" </dev/null 2>"$tmp/err") || true
+# End the stalled download.
+timeout 5 sh -c ': > "$1"' sh "$tmp/stall/release.tsv" || true
+[ "$got" = served ] || { echo "FAIL a stalled update delayed the server"; cat "$tmp/err"; exit 1; }
+echo 'PASS a stalled update does not delay the server'
 
 # A fresh stable plugin uses the latest promoted release instead of its own
 # checkout pin, which can already point at the next candidate.

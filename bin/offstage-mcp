@@ -57,20 +57,29 @@ can_auto_install() {
 # Sourced by tests/launcher_semver_test.sh: stop after the functions.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 bin=$(find_bin || true)
+# The plugin cache has go.mod but is not a checkout: download the release.
+pin=${OFFSTAGE_VERSION:-}
+if [ -z "$pin" ] && [[ $want = *-* ]]; then pin=$want; fi
 if [ -z "$bin" ]; then
   echo "offstage: first run, installing the binary ($want)" >&2
 elif outdated "$bin"; then
-  if can_auto_install "$bin"; then
+  if ! can_auto_install "$bin"; then
+    echo "offstage: $want is available; use the installer to change versions" >&2
+  elif [ -x "$(dirname "$(readlink -f "$bin")")/bare-mcp" ] && [ -x "$(dirname "$(readlink -f "$bin")")/bare-drive" ]; then
+    # Serve the installed payload at once: a client stops a server that does
+    # not answer in 30 s, and an update can download over 100 MB. The update
+    # runs in its own session and holds no handle of the MCP pipe.
+    log=${XDG_STATE_HOME:-$HOME/.local/state}/offstage
+    mkdir -p "$log" && log=$log/plugin-update.log || log=/dev/null
+    echo "offstage: the plugin moved to $want, updating the binary in the background ($log)" >&2
+    OFFSTAGE_VERSION=$pin OFFSTAGE_FROM_SOURCE=${OFFSTAGE_FROM_SOURCE:-0} \
+      setsid -f bash "$root/install.sh" --binary-only </dev/null >"$log" 2>&1
+  else
     echo "offstage: the plugin moved to $want, updating the binary" >&2
     bin=
-  else
-    echo "offstage: $want is available; use the installer to change versions" >&2
   fi
 fi
 if [ -z "$bin" ]; then
-  # The plugin cache has go.mod but is not a checkout: download the release.
-  pin=${OFFSTAGE_VERSION:-}
-  if [ -z "$pin" ] && [[ $want = *-* ]]; then pin=$want; fi
   OFFSTAGE_VERSION=$pin OFFSTAGE_FROM_SOURCE=${OFFSTAGE_FROM_SOURCE:-0} \
     bash "$root/install.sh" --binary-only \
     || { echo "offstage: could not install the binary; from a terminal: bash $root/install.sh" >&2; exit 1; }
