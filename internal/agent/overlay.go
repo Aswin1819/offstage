@@ -47,6 +47,7 @@ func DialOverlay(path string) (*Overlay, error) {
 				Stop    bool   `json:"stop"`
 				Task    string `json:"task"`
 				Granted bool   `json:"granted"`
+				Suggest bool   `json:"suggest"`
 			}
 			if json.Unmarshal(sc.Bytes(), &m) != nil {
 				continue
@@ -62,6 +63,9 @@ func DialOverlay(path string) (*Overlay, error) {
 				case o.granted <- struct{}{}:
 				default:
 				}
+			}
+			if m.Suggest {
+				m.Task = SuggestTask
 			}
 			if m.Task != "" {
 				select {
@@ -88,6 +92,9 @@ func (o *Overlay) send(m map[string]any) {
 	b, _ := json.Marshal(m)
 	_, _ = o.conn.Write(append(b, '\n'))
 }
+
+// SuggestTask is the task when the human calls the agent without words.
+const SuggestTask = "I called you without saying anything. Look at the screen: the window with focus and what it shows. Suggest one to three useful things you could do for me right now, specific to what is on the screen, not general tips. Show them in a panel titled Suggestions as a numbered list, and say in one short sentence that I can say a number. Do not change anything."
 
 // Say shows text in the bubble next to the agent cursor.
 func (o *Overlay) Say(text string) { o.send(map[string]any{"say": text}) }

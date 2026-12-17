@@ -56,6 +56,10 @@ func TestOverlayProtocol(t *testing.T) {
 	if got := <-lines; got != `{"ask":"Send?","countdown":3}` {
 		t.Fatalf("line %q", got)
 	}
+	conn.Write([]byte("{\"suggest\":true}\n"))
+	if got := <-ov.Tasks; got != SuggestTask {
+		t.Fatalf("task %q", got)
+	}
 	conn.Write([]byte("{\"stop\":true}\n"))
 	select {
 	case <-ov.Stopped:
