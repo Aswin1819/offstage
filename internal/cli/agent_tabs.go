@@ -95,19 +95,26 @@ func switchTab(d desktop.Desktop, addr string, n int) (bool, error) {
 	if isFirefox(w.Class) {
 		mod = "alt"
 	}
-	keys := []string{"ctrl+l", fmt.Sprintf("%s+%d", mod, min(n, 8))}
+	keys := []string{fmt.Sprintf("%s+%d", mod, min(n, 8))}
 	for range n - 8 {
 		keys = append(keys, "ctrl+Page_Down")
-	}
-	if err := d.Key(w.Address, keys); err != nil {
-		return false, err
 	}
 	if err := d.Focus(w.Address); err != nil {
 		return false, err
 	}
-	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-		if now, err := findWindow(d, w.Address); err == nil && now.Title != w.Title {
-			return true, nil
+	for try := 0; try < 2; try++ { // a page may take the focus back from the address bar: try twice
+		time.Sleep(150 * time.Millisecond)
+		if err := d.Key(w.Address, []string{"ctrl+l"}); err != nil {
+			return false, err
+		}
+		time.Sleep(150 * time.Millisecond)
+		if err := d.Key(w.Address, keys); err != nil {
+			return false, err
+		}
+		for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+			if now, err := findWindow(d, w.Address); err == nil && now.Title != w.Title {
+				return true, nil
+			}
 		}
 	}
 	return false, nil
