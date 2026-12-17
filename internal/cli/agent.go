@@ -189,6 +189,7 @@ func moreSpeech(e *Env, ov *agent.Overlay) func() []string {
 
 func serveTask(e *Env, cs agent.Session, ov *agent.Overlay, task string, o agent.Options, timeout time.Duration, memPath string) {
 	fmt.Fprintf(e.Stderr, "task: %s\n", task)
+	agent.StopSpeech() // the human talks again: stop reading to them
 	fail := func(err error) {
 		fmt.Fprintln(e.Stderr, "error:", err)
 		ov.Say("Failed: " + err.Error())
@@ -217,6 +218,7 @@ func serveTask(e *Env, cs agent.Session, ov *agent.Overlay, task string, o agent
 		select {
 		case <-ov.Stopped:
 			cancel()
+			agent.StopSpeech()
 		case <-ctx.Done():
 		}
 	}()
