@@ -12,7 +12,7 @@ var captchaMarks = []string{"captcha", "i'm not a robot", "i am not a robot", "v
 
 // noScreen names the tools whose result is not the screen.
 var noScreen = map[string]bool{"web": true, "shell": true, "schedule": true, "remember": true,
-	"speak": true, "confirm": true, "show": true, "clipboard": true, "forget": true}
+	"confirm": true, "show": true, "clipboard": true, "forget": true}
 
 // captchaWait is the longest time the agent waits for the human to clear a check.
 var captchaWait, captchaPoll = 3 * time.Minute, 3 * time.Second
@@ -50,9 +50,6 @@ func captchaHandoff(ctx context.Context, cs Session, o Options, tool string, con
 	}
 	const ask = "A human check is on the screen. Please clear it, and I go on."
 	o.Overlay.Say(ask)
-	if canSpeak() {
-		speak(o, map[string]any{"text": ask})
-	}
 	logCall(o.Log, "captcha", map[string]any{"wait": captchaWait.String()})
 	end := time.Now().Add(captchaWait)
 	for time.Now().Before(end) {

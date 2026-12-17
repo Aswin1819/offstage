@@ -50,9 +50,9 @@ func TestCaptchaHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldBin, oldPoll := sayBin, captchaPoll
-	sayBin, captchaPoll = "true", 10*time.Millisecond
-	t.Cleanup(func() { sayBin, captchaPoll = oldBin, oldPoll })
+	oldPoll := captchaPoll
+	captchaPoll = 10 * time.Millisecond
+	t.Cleanup(func() { captchaPoll = oldPoll })
 	o := Options{Screen: "desktop", Window: "0x1", Log: io.Discard, Overlay: ov}
 
 	view := []block{{"type": "text", "text": `[a1] heading "Inbox"`}}

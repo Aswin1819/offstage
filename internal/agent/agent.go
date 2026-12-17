@@ -235,11 +235,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		tools = append([]block{tabsTool}, tools...)
 		sys += tabsPrompt
 	}
-	if canSpeak() {
-		tools = append([]block{speakTool}, tools...)
-		sys += speakPrompt
-	}
-	if o.More != nil || o.Ask != nil {
+	if o.Overlay != nil || o.Ask != nil {
 		tools = append([]block{confirmTool}, tools...)
 		sys += confirmPrompt
 	}
@@ -358,9 +354,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 				case "tabs":
 					content, isErr = tabs(ctx, cs, &o, args)
 				case "confirm":
-					content, isErr = confirm(ctx, o, args)
-				case "speak":
-					content, isErr = speak(o, args)
+					content, isErr = confirm(o, args)
 				case "read_text":
 					content, isErr = readText(o, args)
 				case "schedule":
