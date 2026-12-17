@@ -136,22 +136,6 @@ var clipboardTool = block{
 	},
 }
 
-// pointTool is the tool definition that the model gets with an overlay.
-var pointTool = block{
-	"name":        "point",
-	"description": "Show the human something on the screen: draw a circle or an arrow at a point, with a short label. It changes nothing. Use it when the human asks where something is or asks you to show it.",
-	"input_schema": block{
-		"type": "object",
-		"properties": block{
-			"x":     block{"type": "number", "description": "screen x, the centre coordinates from the view"},
-			"y":     block{"type": "number"},
-			"shape": block{"type": "string", "enum": []string{"circle", "arrow"}},
-			"label": block{"type": "string", "description": "a few words, optional"},
-		},
-		"required": []string{"x", "y"},
-	},
-}
-
 // showTool is the tool definition that the model gets with an overlay.
 var showTool = block{
 	"name":        "show",
@@ -230,7 +214,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	}
 	tools = append([]block{waitTool}, tools...)
 	if o.Overlay != nil {
-		tools = append([]block{pointTool, showTool}, tools...)
+		tools = append([]block{annotateTool, showTool}, tools...)
+		o.Overlay.Ink(nil) // the last task's marks
 	}
 	if o.Shell {
 		tools = append([]block{shellTool}, tools...)
@@ -330,17 +315,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					image, _ := args["image"].(string)
 					o.Overlay.Show(title, text, image)
 					content = []block{{"type": "text", "text": "Shown to the human."}}
-				case "point":
-					logCall(o.Log, "point", args)
-					x, _ := args["x"].(float64)
-					y, _ := args["y"].(float64)
-					shape, _ := args["shape"].(string)
-					label, _ := args["label"].(string)
-					if shape != "arrow" {
-						shape = "circle"
-					}
-					o.Overlay.Mark(x, y, shape, label)
-					content = []block{{"type": "text", "text": "Shown on the screen."}}
+				case "annotate":
+					content, isErr = annotate(ctx, o, args)
 				case "wait_loaded":
 					logCall(o.Log, "wait_loaded", args)
 					sec, _ := args["seconds"].(float64)
