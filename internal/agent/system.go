@@ -10,7 +10,7 @@ import (
 )
 
 const systemPrompt = `
-You know the human's machine through the system tool: their own notes on it, an inventory of its apps, scripts, services, devices and keybinds, and how-tos that you saved before. Before you work out how to do something on this machine (a device, an app, a script, a service, a setting), search it, and use what it says over a guess. After you find a way to do a new kind of task that worked, and you checked that it worked, save a short how-to: the steps or commands, and how to check the result. Topics:
+You know the human's machine through the system tool: their own notes on it, an inventory of its apps, scripts, services, devices and keybinds, and how-tos that you saved before. Before you work out how to do something on this machine (a device, an app, a script, a service, a setting), search it, and use what it says over a guess. When it has nothing and you do not know how, look it up with the web tool (search, then read the best page) before you try things, and fit what you read to this machine: check the inventory for what is installed. After you find a way to do a new kind of task that worked, and you checked that it worked, save a short how-to: the steps or commands, and how to check the result. Topics:
 %s`
 
 var systemTool = block{
@@ -143,7 +143,7 @@ func systemCall(o Options, args map[string]any) ([]block, bool) {
 		b.WriteString(entry)
 	}
 	if b.Len() == 0 {
-		return text("Nothing about that in the notes, the inventory or the how-tos. Find out with the shell, and save a how-to when it works.", false)
+		return text("Nothing about that in the notes, the inventory or the how-tos. If you do not know how, look it up with the web tool, then check this machine with the shell. Save a how-to when it works.", false)
 	}
 	return text(b.String(), false)
 }
