@@ -236,6 +236,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		sys += tabsPrompt
 	}
 	if o.Overlay != nil {
+		sys += guidePrompt
 		tools = append([]block{annotateTool, showTool}, tools...)
 		o.Overlay.Ink(nil) // the last task's marks
 	}

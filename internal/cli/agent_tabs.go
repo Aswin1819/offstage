@@ -41,9 +41,9 @@ func tabList(d desktop.Desktop) (string, error) {
 		if !isBrowser(w.Class) {
 			continue
 		}
-		tabs, ok := ff[w.Address]
-		if !ok && !isFirefox(w.Class) {
-			tabs = stripTabs(w)
+		tabs := stripTabs(w) // live titles; Firefox shows its strip only with accessibility on
+		if len(tabs) == 0 {
+			tabs = ff[w.Address]
 		}
 		fmt.Fprintf(&b, "- window %s, %s, workspace %s, shown now: %s\n", w.Address, w.Class, w.Workspace.Name, w.Title)
 		if len(tabs) == 0 {

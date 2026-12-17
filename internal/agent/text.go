@@ -61,6 +61,11 @@ func selectCopy(keys []string) bool {
 	return selectAll.MatchString(all) && copyKey.MatchString(all)
 }
 
+const guidePrompt = `
+When the human asks where something is or how to do something ("show me", "where is", "how do I"), point at it with annotate (an arrow, a circle or a box with a short label) and do not click: they want to learn it.
+When the human asks what is on the screen or in a window, read it (read_text, the text view, or a screenshot only when the window has no text), then answer in two or three short sentences: what it is, and what matters in it.
+Use Firefox for websites. Open Chrome only when the human asks for it or a site does not work in Firefox, and close Chrome when that task is done.`
+
 const tabsPrompt = `
 Before you open a website or a web app (Teams, Gmail, LinkedIn…), call tabs with action list: when it is open in any browser window, on any workspace, call tabs with action switch: it brings that window and tab to the front. Never click a tab, and never use window focus for it. Open a new tab only when no tab has the site.`
 
