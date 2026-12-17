@@ -266,7 +266,9 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 			}
 		}
 		st.Turns++
-		o.Overlay.Avoid(textBoxes(*o.seen))
+		if o.Overlay != nil {
+			o.Overlay.Avoid(append(textBoxes(*o.seen), busyBoxes(ctx)...))
+		}
 		all := msgs
 		if mem != nil {
 			mem.set(id, msgs)

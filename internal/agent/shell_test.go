@@ -44,3 +44,22 @@ func TestTextBoxes(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestBusyCells(t *testing.T) {
+	// a dark 64x32 image with a text-like stripe pattern in the right cell
+	w, h := 64, 32
+	pix := make([]byte, w*h*3)
+	for y := 8; y < 24; y++ {
+		for x := 40; x < 60; x += 2 {
+			i := (y*w + x) * 3
+			pix[i], pix[i+1], pix[i+2] = 230, 230, 230
+		}
+	}
+	if got := busyCells(w, h, pix, 32); fmt.Sprint(got) != "[[1 0]]" {
+		t.Fatalf("got %v", got)
+	}
+	img := append([]byte("P6\n64 32\n255\n"), pix...)
+	if gw, gh, gp, err := readPPM(img); err != nil || gw != 64 || gh != 32 || len(gp) != len(pix) {
+		t.Fatalf("readPPM: %d %d %d %v", gw, gh, len(gp), err)
+	}
+}
