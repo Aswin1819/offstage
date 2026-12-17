@@ -40,7 +40,12 @@ var t3Tool = block{
 func t3Call(ctx context.Context, o Options, args map[string]any) ([]block, bool) {
 	logCall(o.Log, "t3", args)
 	str := func(k string) string { s, _ := args[k].(string); return strings.TrimSpace(s) }
-	enc := func(k string) string { return base64.StdEncoding.EncodeToString([]byte(str(k))) }
+	enc := func(k string) string { // "_" stands for empty: ssh drops an empty argument
+		if str(k) == "" {
+			return "_"
+		}
+		return base64.StdEncoding.EncodeToString([]byte(str(k)))
+	}
 	num := func(k string, def float64) string {
 		if n, _ := args[k].(float64); n > 0 {
 			def = n

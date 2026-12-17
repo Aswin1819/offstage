@@ -194,12 +194,12 @@ func runShell(parent context.Context, cmd string, limit time.Duration) (string, 
 	}
 	c.Stdin = nil
 	c.WaitDelay = time.Second // a child that keeps the output open
-	var buf bytes.Buffer
-	c.Stdout, c.Stderr = &buf, &buf
+	buf := &tail{max: 8000}
+	c.Stdout, c.Stderr = buf, buf
 	err := c.Run()
-	out := buf.String()
-	if len(out) > 8000 {
-		out = "[cut]\n" + out[len(out)-8000:]
+	out := string(buf.b)
+	if buf.cut {
+		out = "[cut]\n" + out
 	}
 	if parent.Err() != nil {
 		return out, fmt.Errorf("the task ended: %w", parent.Err())
@@ -220,4 +220,20 @@ func plainCommand(cmd string) string {
 		return ""
 	}
 	return "Running " + filepath.Base(f[0])
+}
+
+// tail keeps the last max bytes written to it, so that a command with a
+// lot of output does not fill the memory.
+type tail struct {
+	b   []byte
+	max int
+	cut bool
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if over := len(t.b) - t.max; over > 0 {
+		t.b, t.cut = append(t.b[:0], t.b[over:]...), true
+	}
+	return len(p), nil
 }

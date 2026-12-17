@@ -69,11 +69,14 @@ type Options struct {
 	Key      string            // sent as x-api-key
 	Log      io.Writer         // progress lines
 	Ask      func(string) bool // asks the human to allow a blocked action; nil denies
-	Overlay  *Overlay          // shows the work on the human's screen; nil shows nothing
-	Memory   *Memory           // earlier tasks; nil starts with none and keeps none
-	Title    string            // names the window in the task message
-	Notes    string            // the human's notes on their desktop, such as shortcuts; added to the system prompt
-	Windows  string            // the open windows; shown with the task
+	// Auto allows sends, deletes and other asks without a card: the human
+	// chose full auto. Nothing waits for a yes, and the confirm tool goes.
+	Auto    bool
+	Overlay *Overlay // shows the work on the human's screen; nil shows nothing
+	Memory  *Memory  // earlier tasks; nil starts with none and keeps none
+	Title   string   // names the window in the task message
+	Notes   string   // the human's notes on their desktop, such as shortcuts; added to the system prompt
+	Windows string   // the open windows; shown with the task
 	// Hotkey presses key combinations on the desktop so that the human's
 	// shortcuts run. It returns the focused window and a summary of the
 	// windows after the keys. nil leaves the model without the hotkey tool.
@@ -213,6 +216,13 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	if err != nil {
 		return "", st, err
 	}
+	if o.Overlay != nil && hasCaptcha(view) { // a human check before the first action: wait for the human too
+		var b strings.Builder
+		for _, c := range captchaHandoff(ctx, cs, o, "snapshot", []block{{"type": "text", "text": view}}) {
+			b.WriteString(fmt.Sprint(c["text"]) + "\n")
+		}
+		view = b.String()
+	}
 	head, sys := "Task: "+task, system
 	if o.Title != "" {
 		head = "Window: " + o.Title + "\n" + head
@@ -242,7 +252,9 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		tools = append([]block{tabsTool}, tools...)
 		sys += tabsPrompt
 	}
-	if o.Overlay != nil || o.Ask != nil {
+	if o.Auto {
+		o.Ask = o.autoYes
+	} else if o.Overlay != nil || o.Ask != nil {
 		tools = append([]block{confirmTool}, tools...)
 		sys += confirmPrompt
 	}
@@ -327,6 +339,16 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 				o.Overlay.Say(fmt.Sprint(b["text"]))
 			case "tool_use":
 				args, _ := b["input"].(map[string]any)
+				if args == nil {
+					args = map[string]any{}
+				}
+				delete(args, "ack") // only the human's yes, below in call, sets it
+				if !offered(tools, b["name"]) {
+					fmt.Fprintf(o.Log, "  refused tool %v: not offered\n", b["name"])
+					results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "is_error": true,
+						"content": []block{{"type": "text", "text": fmt.Sprintf("There is no tool %v in this task.", b["name"])}}})
+					continue
+				}
 				if b["name"] == "screenshot" {
 					st.Screenshots++
 				}
@@ -773,6 +795,9 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 			return []block{{"type": "text", "text": "The human denied this action. Do not retry it."}}, true
 		}
 		args["ack"] = "allowed by the human at the terminal"
+		if name == "steps" {
+			args["steps"] = fromFailed(fmt.Sprint(args["steps"]), resultText(res))
+		}
 		res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	}
 	if err == nil && res.IsError && args["source"] != nil && args["source"] != "ocr" && treeless(resultText(res)) {
@@ -799,7 +824,7 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 		// elements again by role and name, and try once more
 		seen := *o.seen
 		waitLoaded(ctx, cs, o, 3*time.Second)
-		args["steps"] = relocate(fmt.Sprint(args["steps"]), seen)
+		args["steps"] = relocate(fromFailed(fmt.Sprint(args["steps"]), resultText(res)), seen)
 		fmt.Fprintf(o.Log, "  retry: %s\n", args["steps"])
 		if res2, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args}); err == nil {
 			res, out = res2, nil
@@ -1040,3 +1065,31 @@ func retryNote(fails int) string {
 // cannot tell the window apart, such as one of several Chrome windows:
 // OCR still reads it.
 func treeless(text string) bool { return strings.Contains(text, "use source ocr") }
+
+// offered is true when name is one of the tools of this task.
+func offered(tools []block, name any) bool {
+	for _, t := range tools {
+		if t["name"] == name {
+			return true
+		}
+	}
+	return false
+}
+
+var failedLine = regexp.MustCompile(`FAILED line (\d+)`)
+
+// fromFailed keeps the steps from the failed line on, so that a retry does
+// not repeat the lines that ran. The lines before it become comments, which
+// keeps the line numbers.
+func fromFailed(steps, report string) string {
+	m := failedLine.FindStringSubmatch(report)
+	if m == nil {
+		return steps
+	}
+	n, _ := strconv.Atoi(m[1])
+	lines := strings.Split(steps, "\n")
+	for i := 0; i < n-1 && i < len(lines); i++ {
+		lines[i] = "#"
+	}
+	return strings.Join(lines, "\n")
+}

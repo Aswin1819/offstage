@@ -123,6 +123,9 @@ func (w *watcher) done(id int) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_, ok := w.specs[id]
+	if cancel := w.cancels[id]; cancel != nil {
+		cancel() // ends its Hyprland subscription now, not at the deadline
+	}
 	delete(w.specs, id)
 	delete(w.cancels, id)
 	return ok
@@ -178,15 +181,14 @@ func (w *watcher) run(ctx context.Context, id int, s watchSpec) {
 			}
 		}
 		win, found := watchWindow(s.Window)
+		observed := false // the window or tab was read: only then can words be gone
 		if found {
 			text.WriteString(win.Title + "\n")
 			read, _ := perceive.WindowText(ctx, win)
-			if s.Tab != "" {
-				if page, ok, _ := perceive.PageText(ctx, win.PID, s.Tab); ok {
-					read = page
-				}
+			if s.Tab != "" { // only that tab counts, not the tab in front
+				read, observed, _ = perceive.PageText(ctx, win.PID, s.Tab)
 			}
-			if strings.TrimSpace(read) == "" && w.ocr != nil {
+			if s.Tab == "" && strings.TrimSpace(read) == "" && w.ocr != nil {
 				if time.Since(lastOCR) > 15*time.Second {
 					lastOCR = time.Now()
 					ocrText = w.ocr(ctx, win.Address)
@@ -194,12 +196,13 @@ func (w *watcher) run(ctx context.Context, id int, s watchSpec) {
 				read = ocrText
 			}
 			text.WriteString(read)
+			observed = observed || strings.TrimSpace(read) != ""
 		}
 		n := count(text.String(), s.Words)
 		if n != seen {
 			fmt.Fprintf(w.log, "watch %d: window found=%v, words show %d times\n", id, found, n)
 		}
-		hit := !s.Gone && seen >= 0 && n > seen || s.Gone && found && n == 0
+		hit := !s.Gone && seen >= 0 && n > seen || s.Gone && observed && n == 0
 		seen = n
 		if hit {
 			if !w.done(id) {

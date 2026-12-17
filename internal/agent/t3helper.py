@@ -53,6 +53,8 @@ def line(t, p=None):
 
 
 def text(arg):
+    if arg == "_":  # empty
+        return ""
     return base64.b64decode(arg).decode()
 
 
@@ -73,8 +75,8 @@ elif act == "read":
         print("\n%s: %s" % (m["role"], m["text"].strip()[-2500:]))
 elif act == "start":
     p = project(text(args[0]))
-    print(t3("thread", "start", "--title", text(args[2]), p["id"], "-", stdin=text(args[1])) if args[2]
-          else t3("thread", "start", p["id"], "-", stdin=text(args[1])))
+    title = ["--title", text(args[2])] if text(args[2]) else []
+    print(t3("thread", "start", *title, p["id"], "-", stdin=text(args[1])))
 elif act == "send":
     print(t3("thread", "send", text(args[0]), "-", stdin=text(args[1])) or "sent")
 elif act == "attention":

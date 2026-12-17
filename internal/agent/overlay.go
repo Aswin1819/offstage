@@ -143,6 +143,7 @@ func (o *Overlay) Ink(marks []map[string]any) { o.send(map[string]any{"ink": mar
 
 // Ask shows the approval card and waits for Allow or Deny. Stop denies.
 func (o *Overlay) Ask(q string) bool {
+	o.drainAnswers()
 	o.send(map[string]any{"ask": q})
 	select {
 	case yes := <-o.answers:
@@ -150,18 +151,32 @@ func (o *Overlay) Ask(q string) bool {
 	case <-o.Stopped:
 		o.signalStop() // the run still has to stop
 		return false
+	case <-o.Done:
+		return false
+	}
+}
+
+// drainAnswers drops an answer to an earlier card, such as a countdown
+// that ran out after a Stop, so that it cannot answer the next card.
+func (o *Overlay) drainAnswers() {
+	select {
+	case <-o.answers:
+	default:
 	}
 }
 
 // Countdown shows the card with a 3 s countdown: the action runs when
 // the time is up, unless the human cancels it. Stop cancels it too.
 func (o *Overlay) Countdown(q string) bool {
+	o.drainAnswers()
 	o.send(map[string]any{"ask": q, "countdown": 3})
 	select {
 	case yes := <-o.answers:
 		return yes
 	case <-o.Stopped:
 		o.signalStop()
+		return false
+	case <-o.Done:
 		return false
 	}
 }
@@ -170,16 +185,25 @@ func (o *Overlay) Countdown(q string) bool {
 const Glide = 700 * time.Millisecond
 
 // Acquire waits until the agent may act on the screen: the overlay's text
-// box must not hold the keyboard while Wispr types into it. It gives up
-// after 15 s, so an old overlay cannot block the agent.
+// box must not hold the keyboard while Wispr types into it. After 15 s
+// without the overlay's grant it fails: the agent must not type while the
+// human talks or types into the box.
 func (o *Overlay) Acquire(ctx context.Context) error {
 	if o == nil {
 		return nil
+	}
+	select { // a grant that came after an earlier Acquire gave up
+	case <-o.granted:
+	default:
 	}
 	o.send(map[string]any{"acquire": true})
 	select {
 	case <-o.granted:
 	case <-time.After(15 * time.Second):
+		o.Release() // drop the request, or the overlay grants it later
+		return fmt.Errorf("the human is talking or typing into the overlay's box: try again in a moment")
+	case <-o.Done:
+		return fmt.Errorf("the overlay went away")
 	case <-ctx.Done():
 		return ctx.Err()
 	}

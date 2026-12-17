@@ -1,5 +1,7 @@
 package agent
 
+import "fmt"
+
 const confirmPrompt = `
 Before you send anything to another person (a Teams or chat message, a mail, a post), call confirm with who gets it and the exact text, and send only after a yes. For Teams, use the Teams tab in Firefox.`
 
@@ -27,8 +29,19 @@ func confirm(o Options, args map[string]any) ([]block, bool) {
 // askReally asks on the card that waits for the human's click, not on the
 // countdown card that runs by itself. Sends and deletes use it.
 func (o Options) askReally(q string) bool {
+	if o.Auto {
+		return o.autoYes(q)
+	}
 	if o.Overlay != nil {
 		return o.Overlay.Ask(q)
 	}
 	return o.Ask != nil && o.Ask(q)
+}
+
+// autoYes allows an action without asking: the human chose full auto. It
+// shows and logs what runs, so that the journal keeps it.
+func (o Options) autoYes(q string) bool {
+	fmt.Fprintf(o.Log, "  auto yes: %s\n", firstLine(q))
+	o.Overlay.Say("Doing: " + firstLine(q))
+	return true
 }

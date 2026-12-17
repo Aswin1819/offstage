@@ -38,6 +38,7 @@ func runAgent(e *Env) int {
 	showOverlay := fs.Bool("overlay", false, "show the agent's cursor, words and approval card on the human's screen (needs offstage-overlay and -screen desktop)")
 	serve := fs.Bool("serve", false, "stay running and take the tasks that the human speaks or types into the overlay; each works on the window that had focus (implies -screen desktop -overlay)")
 	queue := fs.Bool("queue", false, "give the task to the agent that runs with -serve, as timed jobs do; with a locked screen it waits")
+	cards := fs.Bool("confirm", false, "with -serve: wait for the human's yes on a card before sends, deletes and new timed jobs (default: full auto, no cards)")
 	memPath := fs.String("context", "", "file that keeps earlier tasks for follow-ups; the model prunes it (default with -serve: "+agent.DefaultMemoryPath()+")")
 	if err := e.parse(fs); err != nil {
 		return ExitUsage
@@ -50,7 +51,7 @@ func runAgent(e *Env) int {
 		*memPath = agent.DefaultMemoryPath()
 	}
 	if *serve && task == "" && (*scr == "" || *scr == "desktop") && *window == "" {
-		return serveAgent(e, *model, *turns, *timeout, *memPath)
+		return serveAgent(e, *model, *turns, *timeout, *memPath, !*cards)
 	}
 	if *scr == "" || task == "" {
 		return e.errorf(`usage: offstage agent -screen NAME [-model opus] [-max-turns 20] [-timeout 3m] [-overlay] [-context FILE] "task"
@@ -141,7 +142,7 @@ func apiConfig() (base, key string, _ error) {
 // serveAgent runs the tasks that the human gives through the overlay, one
 // at a time, until it is killed. Each task works on the window that had
 // focus when the human gave it, and sees the memory of earlier tasks.
-func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath string) int {
+func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath string, auto bool) int {
 	base, key, err := apiConfig()
 	if err != nil {
 		return e.fail(err)
@@ -190,13 +191,13 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 			select {
 			case task := <-ov.Tasks:
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: turns,
-					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call}, timeout, memPath)
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call, Auto: auto}, timeout, memPath)
 			case task := <-watched:
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: turns,
-					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call}, timeout, memPath)
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call, Auto: auto}, timeout, memPath)
 			case task := <-queued: // a job, such as a brief, reads more than one page: give it twice the budget
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: 2 * turns,
-					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call}, 2*timeout, memPath)
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call, Auto: auto}, 2*timeout, memPath)
 			case <-ov.Done:
 				break tasks
 			}

@@ -15,6 +15,9 @@ import (
 // pixels.
 const busyCell = 32
 
+// busyScale is the size of the capture against the logical size.
+const busyScale = 0.5
+
 // busyBoxes captures the focused monitor and returns the cells that hold
 // detail, such as text, icons or pictures, as x, y, width, height in
 // global logical pixels. The overlay keeps its bubble and panel off them.
@@ -39,7 +42,8 @@ func busyBoxes(ctx context.Context) [][4]int {
 		if !m.Focused || m.Scale <= 0 {
 			continue
 		}
-		img, err := exec.CommandContext(ctx, "grim", "-o", m.Name, "-t", "ppm", "-").Output()
+		// half the logical size: a 4K screen takes 1.5 MB, not 24 MB
+		img, err := exec.CommandContext(ctx, "grim", "-o", m.Name, "-s", fmt.Sprint(busyScale), "-t", "ppm", "-").Output()
 		if err != nil {
 			return nil
 		}
@@ -47,7 +51,7 @@ func busyBoxes(ctx context.Context) [][4]int {
 		if err != nil {
 			return nil
 		}
-		cell := int(float64(busyCell) * m.Scale)
+		cell := int(busyCell * busyScale)
 		var boxes [][4]int
 		for _, c := range busyCells(w, h, pix, cell) {
 			boxes = append(boxes, [4]int{m.X + c[0]*busyCell, m.Y + c[1]*busyCell, busyCell, busyCell})
@@ -86,7 +90,8 @@ func busyCells(w, h int, pix []byte, cell int) [][2]int {
 
 // readPPM reads a binary PPM (P6, 8 bits) image.
 func readPPM(b []byte) (w, h int, pix []byte, err error) {
-	r := bufio.NewReader(bytes.NewReader(b))
+	br := bytes.NewReader(b)
+	r := bufio.NewReader(br)
 	var magic string
 	var max int
 	if _, err = fmt.Fscan(r, &magic, &w, &h, &max); err != nil || magic != "P6" {
@@ -98,9 +103,9 @@ func readPPM(b []byte) (w, h int, pix []byte, err error) {
 	if max != 255 {
 		return 0, 0, nil, fmt.Errorf("ppm: max %d", max)
 	}
-	pix = make([]byte, w*h*3)
-	if _, err = io.ReadFull(r, pix); err != nil {
-		return 0, 0, nil, err
+	at := len(b) - br.Len() - r.Buffered() // where the pixels start
+	if len(b)-at < w*h*3 {
+		return 0, 0, nil, io.ErrUnexpectedEOF
 	}
-	return w, h, pix, nil
+	return w, h, b[at : at+w*h*3], nil // no copy of the pixels
 }
