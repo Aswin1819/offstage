@@ -343,6 +343,25 @@ func serveTask(e *Env, cs agent.Session, ov *agent.Overlay, task string, o agent
 	}
 }
 
+// t3Hosts are the machines with T3 Code: this one when it has T3 Code,
+// and the name=ssh-target pairs of OFFSTAGE_T3_HOSTS, such as
+// "archmachine=mrwick@archmachine".
+func t3Hosts() map[string]string {
+	hosts := map[string]string{}
+	if home, _ := os.UserHomeDir(); home != "" {
+		if _, err := os.Stat(filepath.Join(home, ".t3", "runtime")); err == nil {
+			name, _ := os.Hostname()
+			hosts[strings.ToLower(name)] = ""
+		}
+	}
+	for _, pair := range strings.Split(os.Getenv("OFFSTAGE_T3_HOSTS"), ",") {
+		if name, target, ok := strings.Cut(strings.TrimSpace(pair), "="); ok && name != "" && target != "" {
+			hosts[strings.ToLower(name)] = target
+		}
+	}
+	return hosts
+}
+
 // desktopContext gives the agent the human's desktop notes, such as
 // shortcuts, and the open windows with their workspaces.
 func desktopContext(o *agent.Options) {
@@ -351,6 +370,7 @@ func desktopContext(o *agent.Options) {
 		o.Notes = string(b)
 	}
 	o.Learned = filepath.Join(dir, "offstage", "learned.md")
+	o.T3Hosts = t3Hosts()
 	d, err := openDesktop()
 	if err != nil {
 		return

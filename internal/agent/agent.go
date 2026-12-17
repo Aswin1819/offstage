@@ -60,7 +60,10 @@ type Options struct {
 	Journal string // folder of the journal of earlier tasks; see recallTool
 	// Watch adds, lists or stops background watches; see watchTool. nil
 	// leaves the model without the tool.
-	Watch    func(args map[string]any) (string, error)
+	Watch func(args map[string]any) (string, error)
+	// T3Hosts names the machines with T3 Code, lower case, each with its
+	// ssh target; "" is this machine. Empty leaves out the t3 tool.
+	T3Hosts  map[string]string
 	MaxTurns int               // model calls
 	BaseURL  string            // Messages API base URL
 	Key      string            // sent as x-api-key
@@ -283,6 +286,10 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		tools = append([]block{watchTool}, tools...)
 		sys += watchPrompt
 	}
+	if len(o.T3Hosts) > 0 {
+		tools = append([]block{t3Tool}, tools...)
+		sys += fmt.Sprintf(t3Prompt, t3Names(o.T3Hosts))
+	}
 	if o.Journal != "" {
 		tools = append([]block{recallTool}, tools...)
 		sys += fmt.Sprintf(recallPrompt, time.Now().Format("Monday 2006-01-02"))
@@ -375,6 +382,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					content, isErr = remember(o, args)
 				case "recall":
 					content, isErr = recall(o, args)
+				case "t3":
+					content, isErr = t3Call(ctx, o, args)
 				case "watch_for":
 					content, isErr = watchFor(o, args)
 				case "annotate":
