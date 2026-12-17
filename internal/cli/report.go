@@ -44,6 +44,15 @@ func runReport(e *Env) int {
 			return ExitOK
 		}
 		return e.errorf("automatic diagnostics are off")
+	case "ping-enabled":
+		cfg, err := config.Load()
+		if err != nil {
+			return e.fail(err)
+		}
+		if cfg.Report.Ping {
+			return ExitOK
+		}
+		return e.errorf("the beta ping is off")
 	case "login":
 		fmt.Fprintln(e.Stderr, "paste your beta key and press Enter:")
 		line, _ := bufio.NewReader(e.Stdin).ReadString('\n')

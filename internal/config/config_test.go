@@ -280,6 +280,15 @@ func TestOldReportConfigDoesNotOptIn(t *testing.T) {
 	if d := Default().Report; d.Diagnostics || d.Images || d.Logs || d.RuleOn() {
 		t.Errorf("defaults opt in: %+v", d)
 	}
+	if !cfg.Report.Ping || !Default().Report.Ping {
+		t.Errorf("the beta ping is off by default: %+v", cfg.Report)
+	}
+	if err := os.WriteFile(p, []byte("[report]\nping = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := LoadFile(p); err != nil || cfg.Report.Ping {
+		t.Errorf("ping = false: %+v %v", cfg.Report, err)
+	}
 	if err := os.WriteFile(p, []byte("[report]\ndiagnostics = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -25,14 +25,14 @@ if [ "${1:-}" = session-start ] && [ -z "${OFFSTAGE_NO_UPDATE_CHECK:-}" ]; then
   if [ -n "$bin" ]; then installed=$("$bin" version 2>/dev/null | head -1); fi
   if [[ $installed =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then have=${installed#v}; fi
   if [[ $have = *-* ]] && due daily-check 86400; then
-    # Beta testers who set report.diagnostics = true tell the relay once a
-    # day that they use offstage: the version and the platform, nothing
-    # else. A beta key alone is not consent.
+    # A beta tester's build tells the relay once a day that it is in use:
+    # the version and the platform, nothing else. report.ping = false or
+    # OFFSTAGE_NO_UPDATE_CHECK turns it off.
     cfg=${XDG_CONFIG_HOME:-}
     [ -z "$cfg" ] && [ -n "${APPDATA:-}" ] && cfg=$(cygpath -u "$APPDATA" 2>/dev/null)
     key=${OFFSTAGE_BETA_KEY:-$(cat "${cfg:-$HOME/.config}/offstage/beta-key" 2>/dev/null)}
     if [ -n "$key" ] && [ -n "$have" ] && [ -n "$bin" ] &&
-      "$bin" report enabled >/dev/null 2>&1; then
+      "$bin" report ping-enabled >/dev/null 2>&1; then
       case $(uname -s) in MINGW* | MSYS* | CYGWIN*) os=windows ;; *) os=linux ;; esac
       (printf 'Authorization: Bearer %s\n' "$key" | curl -fsS -m 5 -o /dev/null -H @- \
         -H 'Content-Type: application/json' -d "{\"version\":\"$have\",\"platform\":\"$os\"}" \

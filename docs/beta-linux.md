@@ -191,7 +191,8 @@ agent_rule = true
 | Key | Default | Effect |
 |---|---|---|
 | `url` | `https://beta.mrwick.dev` | The relay. Do not change it. |
-| `diagnostics` | `false` | Enables automatic reports, the agent rule, and the daily beta ping. |
+| `diagnostics` | `false` | Enables automatic reports and the agent rule. |
+| `ping` | `true` | Sends the version and the platform to the relay once a day. `false` turns it off. |
 | `confirm` | `false` | Turn on to disable automatic reports while diagnostics are enabled. Manual reports always require approval. |
 | `images` | `false` | Includes screenshots and snapshots in MCP reports. |
 | `logs` | `false` | Includes native logs, app output, Bare diagnostics, and crash files. |
