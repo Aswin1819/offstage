@@ -221,7 +221,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		o.Overlay.Ink(nil) // the last task's marks
 	}
 	if o.Shell {
-		tools = append([]block{shellTool}, tools...)
+		tools = append([]block{shellTool, webTool, scheduleTool}, tools...)
 		sys += shellPrompt + catalog()
 	}
 	if o.seen == nil {
@@ -323,6 +323,10 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					image, _ := args["image"].(string)
 					o.Overlay.Show(title, text, image)
 					content = []block{{"type": "text", "text": "Shown to the human."}}
+				case "web":
+					content, isErr = web(ctx, cs, o, args)
+				case "schedule":
+					content, isErr = schedule(ctx, o, args)
 				case "remember":
 					content, isErr = remember(o, args)
 				case "annotate":
