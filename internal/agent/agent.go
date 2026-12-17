@@ -239,6 +239,10 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		tools = append([]block{speakTool}, tools...)
 		sys += speakPrompt
 	}
+	if o.More != nil || o.Ask != nil {
+		tools = append([]block{confirmTool}, tools...)
+		sys += confirmPrompt
+	}
 	if o.Overlay != nil {
 		sys += guidePrompt
 		tools = append([]block{annotateTool, showTool}, tools...)
@@ -352,6 +356,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					content, isErr = web(ctx, cs, o, args)
 				case "tabs":
 					content, isErr = tabs(ctx, cs, &o, args)
+				case "confirm":
+					content, isErr = confirm(ctx, o, args)
 				case "speak":
 					content, isErr = speak(o, args)
 				case "read_text":

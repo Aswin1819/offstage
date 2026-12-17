@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"context"
 	"os/exec"
+	"strings"
 	"sync"
+	"time"
 )
 
 const speakPrompt = `
@@ -57,4 +60,49 @@ func StopSpeech() {
 		voice.cmd.Process.Kill()
 	}
 	voice.cmd = nil
+}
+
+const confirmPrompt = `
+Before you send anything to another person (a Teams or chat message, a mail, a post), call confirm with who gets it and the exact text, and send only after a clear yes. For Teams, use the Teams tab in Firefox.`
+
+var confirmTool = block{
+	"name":        "confirm",
+	"description": "Ask the human a yes-or-no question out loud and in the bubble, and wait up to 45 s for their spoken or typed answer.",
+	"input_schema": block{
+		"type":       "object",
+		"properties": block{"question": block{"type": "string", "description": "for a message: who gets it and the exact text, then: send it?"}},
+		"required":   []string{"question"},
+	},
+}
+
+// confirmWait is how long confirm waits for an answer.
+var confirmWait = 45 * time.Second
+
+// confirm asks the human and returns their answer. Without speech input it
+// asks with the approval card.
+func confirm(ctx context.Context, o Options, args map[string]any) ([]block, bool) {
+	q, _ := args["question"].(string)
+	logCall(o.Log, "confirm", args)
+	if o.More == nil {
+		if o.Ask != nil && o.Ask(q) {
+			return []block{{"type": "text", "text": "The human said yes."}}, false
+		}
+		return []block{{"type": "text", "text": "The human said no. Do not send it."}}, false
+	}
+	o.Overlay.Say(q)
+	if canSpeak() {
+		speak(o, map[string]any{"text": q})
+	}
+	o.More() // drop what came before the question
+	for end := time.Now().Add(confirmWait); time.Now().Before(end); {
+		select {
+		case <-ctx.Done():
+			return []block{{"type": "text", "text": ctx.Err().Error()}}, true
+		case <-time.After(200 * time.Millisecond):
+		}
+		if said := o.More(); len(said) > 0 {
+			return []block{{"type": "text", "text": "The human answered: " + strings.Join(said, " ") + "\nSend only if that is a clear yes."}}, false
+		}
+	}
+	return []block{{"type": "text", "text": "No answer in 45 s. Do not send it."}}, false
 }
