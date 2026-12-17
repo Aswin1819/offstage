@@ -74,10 +74,80 @@ func catalog() string {
 
 // risky matches commands that change or delete things, send data away or
 // read secrets. They wait for the human.
-var risky = regexp.MustCompile(`(^|[;&|(\x60\s])(rm|rmdir|mv|cp|dd|mkfs\S*|shred|truncate|tee|install|ln|chmod|chown|kill|pkill|killall|sudo|doas|su|systemctl\s+(--user\s+)?(start|stop|restart|disable|enable|mask|kill)|reboot|poweroff|shutdown|crontab|rbw|ssh|scp|rsync|curl|wget|git\s+(push|reset|clean|checkout|rebase|commit)|gh|tg-notify|docker\s+(rm|stop|kill|rmi|system)|pacman|yay|npm|pip|cargo\s+install|hyprctl\s+(dispatch\s+exit|kill)|loginctl|sed\s+-i)\b|[^0-9&]>\s*[^&/\s]|[^0-9&]>\s*/[^d]|^>`)
+var risky = regexp.MustCompile(`(^|[;&|(\x60\s'"])(rm|rmdir|mv|cp|dd|mkfs\S*|shred|truncate|tee|install|ln|chmod|chown|kill|pkill|killall|sudo|doas|su|systemctl\s+(--user\s+)?(start|stop|restart|disable|enable|mask|kill)|reboot|poweroff|shutdown|crontab|rbw|scp|rsync|git\s+(push|reset|clean|checkout|rebase|commit)|tg-notify|eval|docker\s+(rm|stop|kill|rmi|system)|pacman|yay|npm|pip|cargo\s+install|hyprctl\s+(dispatch\s+exit|kill)|loginctl|sed\s+-i)\b|[^0-9&]>\s*[^&/\s]|[^0-9&]>\s*/[^d]|^>`)
 
-// shellRisky reports whether a command needs the human's leave.
-func shellRisky(cmd string) bool { return risky.MatchString(cmd) }
+// intoShell matches output piped into an interpreter: it runs code that
+// nobody read.
+var intoShell = regexp.MustCompile(`\|\s*(sudo\s+)?(sh|bash|zsh|fish|dash|python3?|perl|ruby|node)\b`)
+
+// segment splits a command line where a new command starts.
+var segment = regexp.MustCompile(`&&|\|\||[;|&\n]|\$\(|\x60`)
+
+// Flags that make curl, wget, gh and ssh send or write, not only read.
+var (
+	curlWrites = regexp.MustCompile(`(^|\s)(-[a-zA-Z]*[XdFTOo]|--(request|data\S*|form\S*|upload-file|json|output|remote-name\S*|config))\b`)
+	wgetReads  = regexp.MustCompile(`(^|\s)(-q?O\s*-(\s|$)|--output-document=-|--spider)`)
+	ghReads    = regexp.MustCompile(`^gh\s+((pr|issue|run|repo|release|workflow|gist|label|project|cache|secret|variable)\s+(view|list|status|diff|checks)|status|auth\s+status|search|api)\b`)
+	ghWrites   = regexp.MustCompile(`(^|\s)(-X|--method|-f|-F|--field|--raw-field|--input)(\s|=|$)`)
+	sshOptArg  = regexp.MustCompile(`^-[pilJFEbcmeoS]$`)
+	sshForward = regexp.MustCompile(`^-[a-zA-Z]*[LRDWNfw]`)
+)
+
+// shellRisky reports whether a command needs the human's leave. curl,
+// wget, gh and ssh run at once when they only read.
+func shellRisky(cmd string) bool {
+	if risky.MatchString(cmd) || intoShell.MatchString(cmd) {
+		return true
+	}
+	for _, seg := range segment.Split(cmd, -1) {
+		f := strings.Fields(seg)
+		for len(f) > 0 && strings.Contains(f[0], "=") && !strings.HasPrefix(f[0], "-") {
+			f = f[1:] // VAR=value before the command
+		}
+		if len(f) == 0 {
+			continue
+		}
+		rest := strings.Join(f, " ")
+		switch f[0] {
+		case "curl":
+			if curlWrites.MatchString(rest) {
+				return true
+			}
+		case "wget":
+			if !wgetReads.MatchString(rest) {
+				return true
+			}
+		case "gh":
+			if !ghReads.MatchString(rest) || ghWrites.MatchString(rest) {
+				return true
+			}
+		case "ssh":
+			if sshRisky(f[1:]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sshRisky reports whether ssh with these arguments may change things: a
+// login shell, a tunnel, or a remote command that would wait here too.
+func sshRisky(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case sshForward.MatchString(a):
+			return true
+		case sshOptArg.MatchString(a):
+			i++ // the option's value
+		case strings.HasPrefix(a, "-"):
+		default: // the host; the rest is the remote command
+			remote := strings.Trim(strings.Join(args[i+1:], " "), `'"`)
+			return strings.TrimSpace(remote) == "" || shellRisky(remote)
+		}
+	}
+	return true
+}
 
 // shell runs a command for the model.
 func shell(ctx context.Context, o Options, args map[string]any) ([]block, bool) {
