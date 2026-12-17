@@ -750,7 +750,7 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err == nil && res.IsError && strings.Contains(resultText(res), "ack_required") {
 		q := fmt.Sprintf("%s %v\n%s", name, args, resultText(res))
-		if o.Ask == nil || !o.Ask(q) {
+		if !o.askReally(q) { // the guard asks for deletes and sends: a real yes, no countdown
 			fmt.Fprintln(o.Log, "  denied")
 			return []block{{"type": "text", "text": "The human denied this action. Do not retry it."}}, true
 		}

@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -97,7 +99,19 @@ func (o *Overlay) send(m map[string]any) {
 const SuggestTask = "I called you without saying anything. Look at the screen: the window with focus and what it shows. Suggest one to three useful things you could do for me right now, specific to what is on the screen, not general tips. Show them in a panel titled Suggestions as a numbered list, and say in one short sentence that I can say a number. Do not change anything."
 
 // Say shows text in the bubble next to the agent cursor.
-func (o *Overlay) Say(text string) { o.send(map[string]any{"say": text}) }
+func (o *Overlay) Say(text string) { o.send(map[string]any{"say": noMarkdown(text)}) }
+
+var (
+	mdLink  = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
+	mdMarks = strings.NewReplacer("**", "", "__", "", "`", "")
+	mdLine  = regexp.MustCompile(`(?m)^[ \t]*(#{1,6}|[-*•]|\d+\.)[ \t]+`)
+)
+
+// noMarkdown takes the markdown marks out of text: the bubble shows plain
+// text, and the model writes markdown now and then.
+func noMarkdown(text string) string {
+	return mdLine.ReplaceAllString(mdMarks.Replace(mdLink.ReplaceAllString(text, "$1")), "")
+}
 
 // Avoid tells the overlay where the screen has text, so that the bubble
 // and the panel keep off it. Each box is x, y, width, height.

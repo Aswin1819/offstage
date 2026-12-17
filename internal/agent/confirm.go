@@ -18,12 +18,17 @@ var confirmTool = block{
 func confirm(o Options, args map[string]any) ([]block, bool) {
 	q, _ := args["question"].(string)
 	logCall(o.Log, "confirm", args)
-	ask := o.Ask
-	if o.Overlay != nil {
-		ask = o.Overlay.Ask
-	}
-	if ask != nil && ask(q) {
+	if o.askReally(q) {
 		return []block{{"type": "text", "text": "The human said yes."}}, false
 	}
 	return []block{{"type": "text", "text": "The human said no. Do not send it."}}, false
+}
+
+// askReally asks on the card that waits for the human's click, not on the
+// countdown card that runs by itself. Sends and deletes use it.
+func (o Options) askReally(q string) bool {
+	if o.Overlay != nil {
+		return o.Overlay.Ask(q)
+	}
+	return o.Ask != nil && o.Ask(q)
 }

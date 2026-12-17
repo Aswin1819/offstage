@@ -76,6 +76,10 @@ func catalog() string {
 // read secrets. They wait for the human.
 var risky = regexp.MustCompile(`(^|[;&|(\x60\s'"])(rm|rmdir|mv|cp|dd|mkfs\S*|shred|truncate|tee|install|ln|chmod|chown|kill|pkill|killall|sudo|doas|su|systemctl\s+(--user\s+)?(start|stop|restart|disable|enable|mask|kill)|reboot|poweroff|shutdown|crontab|rbw|scp|rsync|git\s+(push|reset|clean|checkout|rebase|commit)|tg-notify|eval|docker\s+(rm|stop|kill|rmi|system)|pacman|yay|npm|pip|cargo\s+install|hyprctl\s+(dispatch\s+exit|kill)|loginctl|sed\s+-i)\b|[^0-9&]>\s*[^&/\s]|[^0-9&]>\s*/[^d]|^>`)
 
+// deletes matches commands that delete things. They wait for the human's
+// yes on the card, not for the countdown.
+var deletes = regexp.MustCompile(`(^|[;&|(\x60\s'"])(rm|rmdir|unlink|shred|truncate|dd|mkfs\S*|trash-put|gio\s+trash|git\s+(clean|reset)|docker\s+(rm|rmi|system\s+prune|volume\s+(rm|prune)|image\s+(rm|prune))|find\s[^;&|]*-delete)\b`)
+
 // intoShell matches output piped into an interpreter: it runs code that
 // nobody read.
 var intoShell = regexp.MustCompile(`\|\s*(sudo\s+)?(sh|bash|zsh|fish|dash|python3?|perl|ruby|node)\b`)
@@ -156,7 +160,11 @@ func shell(ctx context.Context, o Options, args map[string]any) ([]block, bool) 
 	if strings.TrimSpace(cmd) == "" {
 		return []block{{"type": "text", "text": "command is empty"}}, true
 	}
-	if shellRisky(cmd) && (o.Ask == nil || !o.Ask("Run: "+cmd)) {
+	if deletes.MatchString(cmd) {
+		if !o.askReally("Delete? Run: " + cmd) {
+			return []block{{"type": "text", "text": "The human said no. Do not run it."}}, true
+		}
+	} else if shellRisky(cmd) && (o.Ask == nil || !o.Ask("Run: "+cmd)) {
 		fmt.Fprintln(o.Log, "  denied")
 		return []block{{"type": "text", "text": "The human denied this command. Do not retry it."}}, true
 	}
