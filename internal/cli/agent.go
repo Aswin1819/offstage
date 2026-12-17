@@ -243,6 +243,7 @@ func desktopContext(o *agent.Options) {
 	if b, err := os.ReadFile(filepath.Join(dir, "offstage", "desktop.md")); err == nil { // read each task: the human may edit it
 		o.Notes = string(b)
 	}
+	o.Learned = filepath.Join(dir, "offstage", "learned.md")
 	d, err := openDesktop()
 	if err != nil {
 		return

@@ -56,6 +56,7 @@ type Options struct {
 	Screen   string            // agent screen name, or "desktop"
 	Window   string            // with desktop: the address of the one window to work on
 	Model    string            // haiku, sonnet, opus or a model id
+	Learned  string            // file of facts that the model keeps about the human; see rememberTool
 	MaxTurns int               // model calls
 	BaseURL  string            // Messages API base URL
 	Key      string            // sent as x-api-key
@@ -246,6 +247,10 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	if o.More != nil {
 		sys += morePrompt
 	}
+	if o.Learned != "" {
+		tools = append([]block{rememberTool}, tools...)
+		sys += fmt.Sprintf(learnedPrompt, readLearned(o.Learned))
+	}
 	fails := 0 // turns in a row with a failed tool call
 	for st.Turns < o.MaxTurns {
 		if o.More != nil {
@@ -318,6 +323,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					image, _ := args["image"].(string)
 					o.Overlay.Show(title, text, image)
 					content = []block{{"type": "text", "text": "Shown to the human."}}
+				case "remember":
+					content, isErr = remember(o, args)
 				case "annotate":
 					content, isErr = annotate(ctx, o, args)
 				case "wait_loaded":
