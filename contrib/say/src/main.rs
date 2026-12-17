@@ -47,7 +47,7 @@ fn main() {
     };
     let rate = tts.sample_rate().to_string();
     let mut play = match Command::new("pw-cat")
-        .args(["--playback", "--format", "f32", "--channels", "1", "--rate", &rate, "-"])
+        .args(["--playback", "--raw", "--format", "f32", "--channels", "1", "--rate", &rate, "-"])
         .stdin(Stdio::piped())
         .spawn()
     {
