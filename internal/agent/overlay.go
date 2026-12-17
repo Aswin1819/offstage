@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -46,6 +47,7 @@ func DialOverlay(path string) (*Overlay, error) {
 		for sc.Scan() {
 			var m struct {
 				Answer  string `json:"answer"`
+				By      string `json:"by"` // click or countdown
 				Stop    bool   `json:"stop"`
 				Task    string `json:"task"`
 				Granted bool   `json:"granted"`
@@ -58,6 +60,10 @@ func DialOverlay(path string) (*Overlay, error) {
 				o.signalStop()
 			}
 			if m.Answer != "" {
+				if m.By == "" {
+					m.By = "an overlay that does not say"
+				}
+				fmt.Fprintf(os.Stderr, "card answered %s by %s\n", m.Answer, m.By)
 				o.answers <- m.Answer == "yes"
 			}
 			if m.Granted {
