@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -32,5 +33,14 @@ func TestRunShell(t *testing.T) {
 	}
 	if _, err := runShell(context.Background(), "exit 3", time.Second); err == nil {
 		t.Fatal("want the exit status")
+	}
+}
+
+func TestTextBoxes(t *testing.T) {
+	view := "source=mixed nodes=3\n[e1] frame \"\" (10,10)\n  [e2] button \"Save\" (100,50) focused\n[o3] text \"Would you like\" (300,40)\n[e4] menu \"File\" (action)"
+	got := textBoxes(view)
+	want := [][4]int{{100 - 24, 38, 48, 24}, {300 - 64, 28, 128, 24}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

@@ -266,6 +266,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 			}
 		}
 		st.Turns++
+		o.Overlay.Avoid(textBoxes(*o.seen))
 		all := msgs
 		if mem != nil {
 			mem.set(id, msgs)
@@ -473,6 +474,21 @@ func relocate(steps, view string) string {
 		}
 		return fmt.Sprintf("role=%s name=%q", f[0], f[1])
 	})
+}
+
+var placed = regexp.MustCompile(`(?m)^\s*\[[eo]\d+\] \S+ "((?:[^"\\]|\\.)+)".*? \((-?\d+),(-?\d+)\)`)
+
+// textBoxes guesses the boxes of the named elements of a view: the view
+// gives only their centres, so the width comes from the name's length.
+func textBoxes(view string) [][4]int {
+	var boxes [][4]int
+	for _, m := range placed.FindAllStringSubmatch(view, -1) {
+		x, _ := strconv.Atoi(m[2])
+		y, _ := strconv.Atoi(m[3])
+		w := min(8*len([]rune(m[1]))+16, 600)
+		boxes = append(boxes, [4]int{x - w/2, y - 12, w, 24})
+	}
+	return boxes
 }
 
 // stale reports whether a failed steps call failed because the window

@@ -92,6 +92,14 @@ func (o *Overlay) send(m map[string]any) {
 // Say shows text in the bubble next to the agent cursor.
 func (o *Overlay) Say(text string) { o.send(map[string]any{"say": text}) }
 
+// Avoid tells the overlay where the screen has text, so that the bubble
+// and the panel keep off it. Each box is x, y, width, height.
+func (o *Overlay) Avoid(boxes [][4]int) {
+	if len(boxes) > 0 {
+		o.send(map[string]any{"avoid": boxes})
+	}
+}
+
 // Show opens a panel with a title, text and an optional image file.
 func (o *Overlay) Show(title, text, image string) {
 	o.send(map[string]any{"show": map[string]any{"title": title, "text": text, "image": image}})
