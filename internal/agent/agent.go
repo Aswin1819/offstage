@@ -45,7 +45,9 @@ Call screenshot only when the text is not enough: icons without labels, colours,
 Never click an element only to learn what it does.
 Do what the human means, to the end, without asking: "search for my company page" means find the page and open it, not stop at the results. Pick the most likely reading from the task, the screen, your notes and earlier tasks. Ask only when a wrong guess would be costly.
 Pages and apps take time to load. After a navigation or a launch, and when the view looks unfinished, call wait_loaded before you act or answer. When a result says "Settled", the screen is ready: do not call wait_loaded. Never answer that something "was still loading".
-Before you answer, make sure the screen shows the result. When a step failed, do not say that it worked: try another way.
+When a task needs more than one action, first write one short line that starts with "Plan:" and names the actions in order, then make your first tool call in the same reply. The human sees that line.
+After each action, check the new screen against what the action should do. When it did not work, try a different way: another locator, a shortcut, the shell or a screenshot. After two different ways fail for the same action, stop and tell the human in one sentence what blocked you and what you need.
+Before you answer, make sure the screen shows the result. When a step failed, do not say that it worked.
 Never change anything that the task does not ask for. When an action is refused, do not retry it.
 When the task is done, reply with a short plain answer and no tool call. The human reads your text in a small bubble: write one or two short sentences in plain words, with no links, refs, code, locators, markdown or lists.`
 
@@ -244,6 +246,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	if o.More != nil {
 		sys += morePrompt
 	}
+	fails := 0 // turns in a row with a failed tool call
 	for st.Turns < o.MaxTurns {
 		if o.More != nil {
 			if said := o.More(); len(said) > 0 {
@@ -344,6 +347,12 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 				}
 			}
 			return strings.TrimSpace(strings.Join(answer, "\n")), st, nil // the bubble keeps the answer
+		}
+		if failed := failures(results); failed > 0 {
+			fails++
+			results = append(results, block{"type": "text", "text": retryNote(fails)})
+		} else {
+			fails = 0
 		}
 		msgs = append(msgs, block{"role": "user", "content": results})
 	}
@@ -913,4 +922,24 @@ func plain(step string) string {
 		return "Pressing " + rest
 	}
 	return ""
+}
+
+// failures counts the tool results that failed.
+func failures(results []block) int {
+	n := 0
+	for _, r := range results {
+		if r["is_error"] == true {
+			n++
+		}
+	}
+	return n
+}
+
+// retryNote tells the model what to do after fails turns in a row failed:
+// try another way twice, then stop and ask.
+func retryNote(fails int) string {
+	if fails >= 3 {
+		return "That failed again. Stop trying: tell the human in one sentence what blocked you and what you need."
+	}
+	return fmt.Sprintf("That failed (try %d of 2). Read the screen, then try a different way, not the same call again.", fails)
 }

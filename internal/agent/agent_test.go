@@ -218,3 +218,13 @@ func acts(calls []toolIn) []toolIn {
 	}
 	return out
 }
+
+func TestRetryNote(t *testing.T) {
+	r := []block{{"is_error": true}, {"is_error": false}, {"is_error": true}}
+	if failures(r) != 2 {
+		t.Fatal("failures")
+	}
+	if !strings.Contains(retryNote(1), "try 1 of 2") || !strings.Contains(retryNote(3), "Stop trying") {
+		t.Fatal(retryNote(1), retryNote(3))
+	}
+}
