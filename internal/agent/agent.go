@@ -88,6 +88,10 @@ type Options struct {
 	// Text returns all the text of a window, also the parts out of view,
 	// without keys, scrolling or the clipboard. nil leaves out read_text.
 	Text func(window string) (string, error)
+	// Tabs lists the open tabs of every browser window, and SwitchTab shows
+	// tab n of a window and focuses it. A nil Tabs leaves out the tabs tool.
+	Tabs      func() (string, error)
+	SwitchTab func(window string, n int) error
 	// Shell gives the model the shell tool: commands on the human's
 	// computer, with their own tools.
 	Shell bool
@@ -223,6 +227,10 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		tools = append([]block{readTextTool}, tools...)
 		sys += textPrompt
 	}
+	if o.Tabs != nil {
+		tools = append([]block{tabsTool}, tools...)
+		sys += tabsPrompt
+	}
 	if o.Overlay != nil {
 		tools = append([]block{annotateTool, showTool}, tools...)
 		o.Overlay.Ink(nil) // the last task's marks
@@ -333,6 +341,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					content = []block{{"type": "text", "text": "Shown to the human."}}
 				case "web":
 					content, isErr = web(ctx, cs, o, args)
+				case "tabs":
+					content, isErr = tabs(ctx, cs, &o, args)
 				case "read_text":
 					content, isErr = readText(o, args)
 				case "schedule":

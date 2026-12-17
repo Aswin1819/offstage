@@ -299,6 +299,8 @@ func desktopContext(o *agent.Options) {
 		}
 		return "", fmt.Errorf("window %s is gone", addr)
 	}
+	o.Tabs = func() (string, error) { return tabList(d) }
+	o.SwitchTab = func(addr string, n int) error { return switchTab(d, addr, n) }
 	o.Shell = true
 	o.Browser = func(addr string) bool {
 		wins, _ := d.Windows()

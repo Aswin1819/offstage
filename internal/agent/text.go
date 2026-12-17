@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -57,4 +58,50 @@ var errSelectCopy = errors.New("Do not select all and copy: the human sees it. T
 func selectCopy(keys []string) bool {
 	all := strings.Join(keys, "\n")
 	return selectAll.MatchString(all) && copyKey.MatchString(all)
+}
+
+const tabsPrompt = `
+Before you open a website or a web app (Teams, Gmail, LinkedIn…), call tabs with action list: when it is open in any browser window, on any workspace, call tabs with action switch: it brings that window and tab to the front. Never click a tab, and never use window focus for it. Open a new tab only when no tab has the site.`
+
+var tabsTool = block{
+	"name":        "tabs",
+	"description": "List the open tabs of every browser window on every workspace, or show one tab and focus its window.",
+	"input_schema": block{
+		"type": "object",
+		"properties": block{
+			"action": block{"type": "string", "enum": []string{"list", "switch"}},
+			"window": block{"type": "string", "description": "switch: the window address from the list"},
+			"tab":    block{"type": "integer", "description": "switch: the tab number from the list"},
+		},
+		"required": []string{"action"},
+	},
+}
+
+// tabs lists browser tabs, or shows one and moves the work to its window.
+func tabs(ctx context.Context, cs Session, o *Options, args map[string]any) ([]block, bool) {
+	logCall(o.Log, "tabs", args)
+	fail := func(err error) ([]block, bool) { return []block{{"type": "text", "text": err.Error()}}, true }
+	if args["action"] != "switch" {
+		list, err := o.Tabs()
+		if err != nil {
+			return fail(err)
+		}
+		return []block{{"type": "text", "text": list}}, false
+	}
+	win, _ := args["window"].(string)
+	n, _ := args["tab"].(float64)
+	if err := o.Overlay.Acquire(ctx); err != nil {
+		return fail(err)
+	}
+	err := o.SwitchTab(win, int(n))
+	o.Overlay.Release()
+	if err != nil {
+		return fail(err)
+	}
+	o.Window = win
+	view, err := look(ctx, cs, *o)
+	if err != nil {
+		view = err.Error()
+	}
+	return []block{{"type": "text", "text": "Switched.\nScreen now:\n" + view}}, false
 }

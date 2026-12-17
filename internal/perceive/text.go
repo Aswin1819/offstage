@@ -189,3 +189,52 @@ func (d *dbusTree) collect(ctx context.Context, r atspiRef, block, blockRole str
 		}
 	}
 }
+
+// WindowTabs returns the tab titles of a browser window from its tab
+// strip, and the 1-based number of the selected tab, or 0.
+func WindowTabs(ctx context.Context, w hypr.Client) ([]string, int, error) {
+	conn, err := dialA11y(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer conn.Close()
+	d := &dbusTree{conn: conn}
+	apps, err := d.apps(ctx, []int{w.PID})
+	if err != nil {
+		return nil, 0, err
+	}
+	var tops []textNode
+	for _, app := range apps {
+		for _, k := range d.children(ctx, app.root) {
+			tops = append(tops, textNode{ref: k, name: d.name(ctx, k)})
+		}
+	}
+	top, ok := pickTop(tops, w.Title)
+	if !ok {
+		return nil, 0, nil
+	}
+	var tabs []string
+	sel := 0
+	level := []atspiRef{top}
+	for i := 0; i < 14 && len(level) > 0 && ctx.Err() == nil; i++ { // the tab strip, breadth first, pages left out
+		var next []atspiRef
+		for _, o := range level {
+			switch d.role(ctx, o) {
+			case "page tab":
+				tabs = append(tabs, d.name(ctx, o))
+				var states []uint32
+				if d.call(ctx, o.Bus, string(o.Path), "org.a11y.atspi.Accessible.GetState", &states) == nil && len(states) > 0 && states[0]&(1<<atspiSelected) != 0 {
+					sel = len(tabs)
+				}
+			case "document web", "document frame":
+			default:
+				next = append(next, d.children(ctx, o)...)
+			}
+		}
+		level = next
+	}
+	return tabs, sel, nil
+}
+
+// atspiSelected is the bit of ATSPI_STATE_SELECTED.
+const atspiSelected = 23
