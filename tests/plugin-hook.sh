@@ -21,8 +21,8 @@ EOF
 printf '#!/bin/sh\necho "$*" >> %s/claude-ran\n' "$tmp" > "$tmp/stub/claude"
 cat > "$tmp/stub/offstage" <<'STUB'
 #!/bin/sh
-if [ "$*" = 'report enabled' ]; then
-  grep -q '^diagnostics = true' "$HOME/.config/offstage/config.toml"
+if [ "$*" = 'report ping-enabled' ]; then
+  ! grep -q '^ping = false' "$HOME/.config/offstage/config.toml"
   exit $?
 fi
 echo "$*" >> "$XDG_STATE_HOME/../offstage-ran"
@@ -52,11 +52,12 @@ rm -r "$tmp/home/state" "$tmp/claude-ran"; echo 0.11.0-beta.9 > "$tmp/latest"; o
 [ -z "$out" ] && [ ! -e "$tmp/claude-ran" ] || fail "updated to the same version"
 
 mkdir -p "$tmp/home/.config/offstage"; echo osk_test > "$tmp/home/.config/offstage/beta-key"
-# A beta key and an old config are not consent: no ping without report.diagnostics.
-printf '[report]\nscreenshots = true\nagent_rule = true\n' > "$tmp/home/.config/offstage/config.toml"
+# report.ping = false turns the ping off.
+printf '[report]\nping = false\n' > "$tmp/home/.config/offstage/config.toml"
 rm -r "$tmp/home/state"; out=$(run); sleep 0.5
-[ ! -e "$tmp/ping-args" ] || fail "pinged with a key and an old config"
-printf '[report]\ndiagnostics = true # opt in\n' > "$tmp/home/.config/offstage/config.toml"
+[ ! -e "$tmp/ping-args" ] || fail "pinged with ping = false"
+# A beta build pings by default, without the diagnostics opt-in.
+printf '[report]\nagent_rule = true\n' > "$tmp/home/.config/offstage/config.toml"
 rm -r "$tmp/home/state"; out=$(run); sleep 0.5
 grep -q 'https://beta.mrwick.dev/v1/ping' "$tmp/ping-args" || fail "no ping"
 grep -q '"version":"0.11.0-beta.9","platform":"linux"' "$tmp/ping-args" || fail "ping body: $(cat "$tmp/ping-args")"

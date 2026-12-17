@@ -37,7 +37,8 @@ type Guard struct {
 type Report struct {
 	URL         string // the beta relay
 	Confirm     bool   // disable automatic reports when diagnostics are on
-	Diagnostics bool   // opt-in: offstage collects and queues reports by itself, and the beta rule and ping run
+	Diagnostics bool   // opt-in: offstage collects and queues reports by itself, and the beta rule runs
+	Ping        bool   // a beta build tells the relay once a day its version and platform
 	Images      bool   // a report carries screenshots and page or element snapshots
 	Logs        bool   // a report carries native logs, app output, Bare diagnostics and crash files
 	AgentRule   bool   // with Diagnostics: keep the beta reporting rule in the agents' instruction files
@@ -158,7 +159,7 @@ func Default() Config {
 			Keywords: []string{"delete", "remove", "erase", "format", "uninstall", "close all", "quit", "shut down"},
 			Combos:   []string{"Ctrl+W", "Ctrl+Q", "Alt+F4"},
 		},
-		Report: Report{URL: "https://beta.mrwick.dev", AgentRule: true},
+		Report: Report{URL: "https://beta.mrwick.dev", Ping: true, AgentRule: true},
 		Update: Update{Auto: true},
 		Tools:  "core",
 	}
@@ -290,6 +291,7 @@ type file struct {
 		Confirm     *bool   `toml:"confirm"`
 		Screenshots *bool   `toml:"screenshots"` // old key: parsed, never used; images replaces it
 		Diagnostics *bool   `toml:"diagnostics"`
+		Ping        *bool   `toml:"ping"`
 		Images      *bool   `toml:"images"`
 		Logs        *bool   `toml:"logs"`
 		AgentRule   *bool   `toml:"agent_rule"`
@@ -412,6 +414,9 @@ func Apply(cfg *Config, text string) error {
 	}
 	if f.Report.Diagnostics != nil {
 		cfg.Report.Diagnostics = *f.Report.Diagnostics
+	}
+	if f.Report.Ping != nil {
+		cfg.Report.Ping = *f.Report.Ping
 	}
 	if f.Report.Images != nil {
 		cfg.Report.Images = *f.Report.Images

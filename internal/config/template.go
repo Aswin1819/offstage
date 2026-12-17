@@ -70,7 +70,8 @@ prompt_classes = []   # extra app ids of password prompts. No input tool acts on
 
 [report]
 url = "https://beta.mrwick.dev" # the beta relay that report_issue and offstage report send to
-diagnostics = false   # true: offstage files reports by itself, keeps the beta rule in your agents' files and pings the relay once a day. false: turn off those automatic actions
+diagnostics = false   # true: offstage files reports by itself and keeps the beta rule in your agents' files. false: turn off those automatic actions
+ping = true           # a beta build tells the relay once a day its version and platform, nothing else. false turns it off
 confirm = false       # with diagnostics = true: disable automatic reports. Manual reports always require approval
 images = false        # a report carries screenshots and page or element snapshots of an agent screen, never of your desktop
 logs = false          # include native logs, app output, Bare diagnostics and crash files
