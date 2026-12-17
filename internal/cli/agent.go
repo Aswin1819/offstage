@@ -195,6 +195,15 @@ func listenQueue(e *Env) <-chan string {
 		fmt.Fprintln(e.Stderr, "task queue:", err)
 		return tasks
 	}
+	pending := make(chan string, 32)
+	go func() { // one at a time, in the order they came
+		for task := range pending {
+			for sessionLocked() {
+				time.Sleep(30 * time.Second)
+			}
+			tasks <- task
+		}
+	}()
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -204,12 +213,7 @@ func listenQueue(e *Env) <-chan string {
 			b, _ := io.ReadAll(io.LimitReader(c, 64<<10))
 			c.Close()
 			if task := strings.TrimSpace(string(b)); task != "" {
-				go func() {
-					for sessionLocked() {
-						time.Sleep(30 * time.Second)
-					}
-					tasks <- task
-				}()
+				pending <- task
 			}
 		}
 	}()
