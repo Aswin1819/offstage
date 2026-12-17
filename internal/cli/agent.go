@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hexadecimil/offstage/internal/agent"
@@ -21,6 +22,7 @@ import (
 	"github.com/hexadecimil/offstage/internal/mcpserver"
 	"github.com/hexadecimil/offstage/internal/perceive"
 	"github.com/hexadecimil/offstage/internal/proc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // runAgent gives a task to a Claude model that works on one screen through
@@ -155,11 +157,32 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 		fmt.Fprintln(e.Stderr, "turned on desktop accessibility: restart Firefox and Chrome once so that the agent reads their pages")
 	}
 	queued := listenQueue(e)
+	var cur atomic.Pointer[agent.Overlay] // the overlay of now, for the watches
+	watched := make(chan string, 8)
+	w := newWatcher(watched, func(s string) {
+		if ov := cur.Load(); ov != nil {
+			ov.Say(s)
+		}
+	}, func(ctx context.Context, addr string) string {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "snapshot", Arguments: map[string]any{"screen": "desktop", "window": addr, "source": "ocr"}})
+		if err != nil || res.IsError {
+			return ""
+		}
+		var b strings.Builder
+		for _, c := range res.Content {
+			if t, ok := c.(*mcp.TextContent); ok {
+				b.WriteString(t.Text)
+			}
+		}
+		return b.String()
+	})
+	w.log = e.Stderr
 	for {
 		ov, err := startOverlay()
 		if err != nil {
 			return e.fail(err)
 		}
+		cur.Store(ov)
 		ov.Listen()
 		fmt.Fprintln(e.Stderr, "waiting for tasks from the overlay")
 	tasks:
@@ -167,10 +190,13 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 			select {
 			case task := <-ov.Tasks:
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: turns,
-					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov)}, timeout, memPath)
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call}, timeout, memPath)
+			case task := <-watched:
+				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: turns,
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call}, timeout, memPath)
 			case task := <-queued: // a job, such as a brief, reads more than one page: give it twice the budget
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: 2 * turns,
-					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov)}, 2*timeout, memPath)
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call}, 2*timeout, memPath)
 			case <-ov.Done:
 				break tasks
 			}

@@ -53,11 +53,14 @@ When the task is done, reply with a short plain answer and no tool call. The hum
 
 // Options configure one run.
 type Options struct {
-	Screen   string            // agent screen name, or "desktop"
-	Window   string            // with desktop: the address of the one window to work on
-	Model    string            // haiku, sonnet, opus or a model id
-	Learned  string            // file of facts that the model keeps about the human; see rememberTool
-	Journal  string            // folder of the journal of earlier tasks; see recallTool
+	Screen  string // agent screen name, or "desktop"
+	Window  string // with desktop: the address of the one window to work on
+	Model   string // haiku, sonnet, opus or a model id
+	Learned string // file of facts that the model keeps about the human; see rememberTool
+	Journal string // folder of the journal of earlier tasks; see recallTool
+	// Watch adds, lists or stops background watches; see watchTool. nil
+	// leaves the model without the tool.
+	Watch    func(args map[string]any) (string, error)
 	MaxTurns int               // model calls
 	BaseURL  string            // Messages API base URL
 	Key      string            // sent as x-api-key
@@ -276,6 +279,10 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		tools = append([]block{rememberTool}, tools...)
 		sys += fmt.Sprintf(learnedPrompt, o.Learned, readLearned(o.Learned))
 	}
+	if o.Watch != nil {
+		tools = append([]block{watchTool}, tools...)
+		sys += watchPrompt
+	}
 	if o.Journal != "" {
 		tools = append([]block{recallTool}, tools...)
 		sys += fmt.Sprintf(recallPrompt, time.Now().Format("Monday 2006-01-02"))
@@ -368,6 +375,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					content, isErr = remember(o, args)
 				case "recall":
 					content, isErr = recall(o, args)
+				case "watch_for":
+					content, isErr = watchFor(o, args)
 				case "annotate":
 					content, isErr = annotate(ctx, o, args)
 				case "wait_loaded":
