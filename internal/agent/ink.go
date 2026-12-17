@@ -15,7 +15,7 @@ import (
 // annotateTool is the tool definition that the model gets with an overlay.
 var annotateTool = block{
 	"name":        "annotate",
-	"description": "Draw on the screen to show the human something. It changes nothing. Mark words by their text: the tool finds the exact words on the screen, also a few words inside a paragraph or a sentence that runs over lines, and marks only them. Or draw shapes at screen points from the view. The marks draw one after another and stay until the next task, or until you clear them. Use it when the human asks where something is, asks you to show, explain or point out something, or when a mark makes your answer clearer.",
+	"description": "Draw on the screen to show the human something. It changes nothing. Mark words by their text: the tool finds the exact words on the screen, also a few words inside a paragraph or a sentence that runs over lines, and marks only them. To mark words, always pass text, never points: text finds them exactly. Draw shapes at screen points only for things without words. The marks draw one after another and stay until the next task, or until you clear them. Use it when the human asks where something is, asks you to show, explain or point out something, or when a mark makes your answer clearer.",
 	"input_schema": block{
 		"type": "object",
 		"properties": block{
