@@ -238,3 +238,36 @@ func WindowTabs(ctx context.Context, w hypr.Client) ([]string, int, error) {
 
 // atspiSelected is the bit of ATSPI_STATE_SELECTED.
 const atspiSelected = 23
+
+// PageText returns the text of the first browser page of process pid whose
+// title holds title, also when its tab is in the background. A background
+// tab that the browser has not loaded yet has no page.
+func PageText(ctx context.Context, pid int, title string) (string, bool, error) {
+	conn, err := dialA11y(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer conn.Close()
+	d := &dbusTree{conn: conn}
+	apps, err := d.apps(ctx, []int{pid})
+	if err != nil {
+		return "", false, err
+	}
+	for _, app := range apps {
+		level := d.children(ctx, app.root)
+		for i := 0; i < 16 && len(level) > 0 && ctx.Err() == nil; i++ {
+			var next []atspiRef
+			for _, o := range level {
+				if d.role(ctx, o) != "document web" {
+					next = append(next, d.children(ctx, o)...)
+				} else if strings.Contains(d.name(ctx, o), title) {
+					var parts []textPart
+					d.collect(ctx, o, "", "", &parts, new(int))
+					return joinText(parts), true, nil
+				}
+			}
+			level = next
+		}
+	}
+	return "", false, nil
+}

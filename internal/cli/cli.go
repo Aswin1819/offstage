@@ -68,6 +68,7 @@ func init() {
 		{"snapshot", "list the elements of a screen as text with refs", runSnapshot, false},
 		{"act", "act on an element by its ref (re-reads the screen first)", runAct, false},
 		{"agent", "give a task to a Claude model that works on one screen", runAgent, false},
+		{"alerts", "tell the human about alerts in a browser tab that stay broken (run by a timer)", runAlerts, false},
 		{"find", "find elements by name or value, optionally waiting", runFind, false},
 		{"show", "switch to the workspace of a screen's mirror", runShow, false},
 		{"desktop", "act on the human's own windows (not silent)", runDesktop, false},
