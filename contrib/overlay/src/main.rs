@@ -12,6 +12,8 @@
 //!   {"ask":"text"}     approval card; the reply line is {"answer":"yes"|"no"}
 //!   {"show":{"title":"..","text":"..","image":"/path.png"}}
 //!                      a panel with a close button; null fades it out
+//!   {"avoid":[[x,y,w,h],...]}  where the screen has text: the bubble
+//!                      and the panel keep off it
 //!   {"quit":true}
 //!   {"listen":true}    this client takes tasks: the Copilot key opens a
 //!                      text box, Wispr Flow types into it, and the overlay
@@ -167,6 +169,9 @@ struct State {
     bubble_vel: (f64, f64),         // the bubble glides after the cursor on a spring
     ask_at: Option<Instant>,        // the card opened then
     card_down: Option<bool>,        // the pointer is down on a card button: true is yes
+    avoid: Vec<(f64, f64, f64, f64)>, // text on the screen: the bubble and panel keep off it
+    bubble_side: usize,             // where the bubble sits next to the cursor; see bubble_spot
+    panel_xy: (f64, f64),           // the panel's corner, picked when it opens
 }
 
 /// Panel is what the agent shows the human: a title, text in a fixed-width
@@ -215,7 +220,7 @@ impl State {
         let img = p.image.as_ref().map_or(0.0, |i| i.height() as f64 + 12.0);
         let room = ((self.size.1 - 48.0 - 72.0 - img) / PANEL_LINE).max(0.0) as usize;
         let n = p.lines.len().min(room);
-        Some(((24.0, 24.0, PANEL_W, 60.0 + img + n as f64 * PANEL_LINE + 12.0), n))
+        Some(((self.panel_xy.0, self.panel_xy.1, PANEL_W, 60.0 + img + n as f64 * PANEL_LINE + 12.0), n))
     }
     /// close is the panel's close button.
     fn close(&self) -> Option<(f64, f64, f64, f64)> {
@@ -555,6 +560,12 @@ fn build(app: &gtk4::Application) {
                     }
                     let o = s.origin.unwrap_or_default();
                     let point = |v: &Value| point(v).map(|(x, y)| (x - o.0, y - o.1));
+                    if let Some(list) = m["avoid"].as_array() {
+                        s.avoid = list
+                            .iter()
+                            .filter_map(|b| Some((b[0].as_f64()? - o.0, b[1].as_f64()? - o.1, b[2].as_f64()?, b[3].as_f64()?)))
+                            .collect();
+                    }
                     if let Some((x, y)) = point(&m["cursor"]) {
                         s.from = s.pos;
                         s.to = (x, y);
@@ -577,6 +588,7 @@ fn build(app: &gtk4::Application) {
                     } else if m.get("show").is_some() {
                         (s.panel, s.blank, s.panel_closing) = (Panel::new(&m["show"]), false, None);
                         s.panel_at = Some(Instant::now());
+                        s.panel_xy = panel_spot(&s);
                         region = true;
                     }
                     if let Some(t) = m["ask"].as_str() {
@@ -701,7 +713,8 @@ fn frame(s: &mut State, now: Instant) {
     s.bubble_wh = if s.bubble_wh.0 == 0.0 || calm { goal } else { (s.bubble_wh.0 + (goal.0 - s.bubble_wh.0) * k, s.bubble_wh.1 + (goal.1 - s.bubble_wh.1) * k) };
     // and glides after the cursor on a spring, clear of the panel, the
     // card and the Stop pill
-    let target = bubble_spot(s, (x + 26.0, y + 20.0));
+    let (target, side) = bubble_spot(s, (x, y));
+    s.bubble_side = side;
     let Some(b) = s.bubble_at else {
         s.bubble_at = Some(target);
         return;
@@ -713,10 +726,16 @@ fn frame(s: &mut State, now: Instant) {
     s.bubble_at = Some((b.0 + s.bubble_vel.0 * dt, b.1 + s.bubble_vel.1 * dt));
 }
 
-/// bubble_spot moves the bubble's place off the panel, the card and the
-/// Stop pill, and keeps it on the screen.
-fn bubble_spot(s: &State, (mut x, mut y): (f64, f64)) -> (f64, f64) {
-    let (w, h) = s.bubble_wh;
+/// overlap returns the area that two boxes share.
+fn overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> f64 {
+    let w = (a.0 + a.2).min(b.0 + b.2) - a.0.max(b.0);
+    let h = (a.1 + a.3).min(b.1 + b.3) - a.1.max(b.1);
+    if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
+}
+
+/// covers scores how badly a box covers what matters: the panel, the card,
+/// marks and the Stop pill count most, then text on the screen.
+fn covers(s: &State, r: (f64, f64, f64, f64)) -> f64 {
     let mut keep_out = vec![s.pill()];
     if let Some((p, _)) = s.panel() {
         keep_out.push(p);
@@ -727,20 +746,47 @@ fn bubble_spot(s: &State, (mut x, mut y): (f64, f64)) -> (f64, f64) {
     for m in &s.marks {
         keep_out.push((m.0 - 44.0, m.1 - 44.0, 88.0, 116.0)); // the circle and its label
     }
-    let hits = |x: f64, y: f64, r: (f64, f64, f64, f64)| x < r.0 + r.2 + 8.0 && x + w > r.0 - 8.0 && y < r.1 + r.3 + 8.0 && y + h > r.1 - 8.0;
-    for r in keep_out {
-        if hits(x, y, r) {
-            // below it when there is room, else beside it
-            if r.1 + r.3 + 12.0 + h < s.size.1 {
-                y = r.1 + r.3 + 12.0;
-            } else if r.0 - w - 12.0 > 0.0 {
-                x = r.0 - w - 12.0;
-            } else {
-                x = r.0 + r.2 + 12.0;
-            }
-        }
-    }
-    (x.min(s.size.0 - w - 10.0).max(10.0), y.min(s.size.1 - h - 10.0).max(10.0))
+    let pad = |b: (f64, f64, f64, f64)| (b.0 - 8.0, b.1 - 8.0, b.2 + 16.0, b.3 + 16.0);
+    keep_out.iter().map(|&b| 6.0 * overlap(r, pad(b))).sum::<f64>() + s.avoid.iter().map(|&b| overlap(r, pad(b))).sum::<f64>()
+}
+
+/// bubble_spot picks where the bubble sits next to the cursor at x, y: the
+/// side that covers the least. It keeps its side unless another is clearly
+/// better, so that it does not flicker. It returns the place and the side.
+fn bubble_spot(s: &State, (x, y): (f64, f64)) -> ((f64, f64), usize) {
+    let (w, h) = s.bubble_wh;
+    let sides = [
+        (x + 26.0, y + 20.0),     // right, below
+        (x - 26.0 - w, y + 20.0), // left, below
+        (x + 26.0, y - 20.0 - h), // right, above
+        (x - 26.0 - w, y - 20.0 - h),
+        (x + 26.0, y + 80.0), // further down
+        (x - 26.0 - w, y + 80.0),
+        (x + 26.0, y - 80.0 - h), // further up
+        (x - 26.0 - w, y - 80.0 - h),
+    ];
+    let place = |i: usize| {
+        let (bx, by) = sides[i];
+        (bx.min(s.size.0 - w - 10.0).max(10.0), by.min(s.size.1 - h - 10.0).max(10.0))
+    };
+    // a small cost for each step away from the first choice
+    let score = |i: usize| {
+        let (bx, by) = place(i);
+        covers(s, (bx, by, w, h)) + 40.0 * i as f64
+    };
+    let best = (0..sides.len()).min_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap_or(0);
+    let keep = s.bubble_side.min(sides.len() - 1);
+    let side = if score(keep) <= score(best) + 600.0 { keep } else { best };
+    (place(side), side)
+}
+
+/// panel_spot picks the screen corner where the panel covers the least text.
+fn panel_spot(s: &State) -> (f64, f64) {
+    let h = s.panel().map_or(200.0, |(r, _)| r.3);
+    let (sw, sh) = s.size;
+    let spots = [(24.0, 24.0), (sw - PANEL_W - 24.0, 24.0 + PILL.1 + 20.0), (24.0, sh - h - 24.0), (sw - PANEL_W - 24.0, sh - h - 24.0)];
+    let cost = |&(x, y): &(f64, f64)| s.avoid.iter().map(|&b| overlap((x, y, PANEL_W, h), b)).sum::<f64>() + overlap((x, y, PANEL_W, h), s.card());
+    spots.into_iter().min_by(|a, b| cost(a).total_cmp(&cost(b))).unwrap_or((24.0, 24.0))
 }
 
 /// apply carries out the effects of a voice step.
@@ -1335,6 +1381,19 @@ fn draw_card(cr: &Context, s: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bubble_keeps_off_text() {
+        let mut s = State { size: (1920.0, 1080.0), bubble_wh: (200.0, 40.0), ..Default::default() };
+        assert_eq!(bubble_spot(&s, (500.0, 500.0)).1, 0, "free screen: right and below");
+        s.avoid = vec![(520.0, 510.0, 300.0, 60.0)]; // text right below the cursor
+        let ((x, y), side) = bubble_spot(&s, (500.0, 500.0));
+        assert_ne!(side, 0);
+        assert_eq!(overlap((x, y, 200.0, 40.0), s.avoid[0]), 0.0);
+        s.avoid = vec![(10.0, 10.0, 600.0, 40.0)]; // a terminal's first line
+        s.panel = Some(Panel { title: "t".into(), lines: vec!["a".into()], image: None });
+        assert_ne!(panel_spot(&s), (24.0, 24.0), "the panel leaves the text");
+    }
 
     #[test]
     fn look_reads_colours_and_glide() {
