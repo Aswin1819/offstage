@@ -88,7 +88,7 @@ func (w *watcher) list() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if len(w.specs) == 0 {
-		return "No watches."
+		return "No watches run."
 	}
 	var ids []int
 	for id := range w.specs {
@@ -98,7 +98,7 @@ func (w *watcher) list() string {
 	var b strings.Builder
 	for _, id := range ids {
 		s := w.specs[id]
-		fmt.Fprintf(&b, "watch %d: %s, until %s\n", id, s.What, s.Until.Format("15:04"))
+		fmt.Fprintf(&b, "watch %d: %s, until %s (%.0f min left)\n", id, s.What, s.Until.Format("15:04"), time.Until(s.Until).Minutes())
 	}
 	return b.String()
 }

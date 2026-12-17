@@ -32,7 +32,7 @@ func TestWatchCalls(t *testing.T) {
 	if s, _ := w.call(map[string]any{"action": "stop"}); s != "Stopped 1 watches." {
 		t.Fatalf("stop = %q", s)
 	}
-	if l := w.list(); l != "No watches." {
+	if l := w.list(); l != "No watches run." {
 		t.Fatalf("list after stop = %q", l)
 	}
 }

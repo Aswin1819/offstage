@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/hexadecimil/offstage/internal/agent"
@@ -117,4 +118,22 @@ func saveAlerts(e *Env, path string, st alertState) int {
 		return e.fail(err)
 	}
 	return ExitOK
+}
+
+// openAlerts lists the alerts that the last check found, for the inbox.
+func openAlerts() string {
+	var st alertState
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(agent.DefaultMemoryPath()), "alerts.json"))
+	if err != nil || json.Unmarshal(b, &st) != nil {
+		return "Alerts: no check has run on this machine."
+	}
+	if len(st.Alerts) == 0 {
+		return "Alerts: none open."
+	}
+	var out strings.Builder
+	out.WriteString("Open alerts:\n")
+	for _, a := range st.Alerts {
+		fmt.Fprintf(&out, "%s, failing since %s. Fix: %s\n", a.Name, a.Since.Local().Format("Jan 2 15:04"), a.Fix)
+	}
+	return out.String()
 }

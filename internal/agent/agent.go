@@ -63,7 +63,10 @@ type Options struct {
 	Watch func(args map[string]any) (string, error)
 	// T3Hosts names the machines with T3 Code, lower case, each with its
 	// ssh target; "" is this machine. Empty leaves out the t3 tool.
-	T3Hosts  map[string]string
+	T3Hosts map[string]string
+	// Inbox returns the alerts and watches for the inbox tool; see
+	// inboxTool.
+	Inbox    func() string
 	MaxTurns int               // model calls
 	BaseURL  string            // Messages API base URL
 	Key      string            // sent as x-api-key
@@ -103,7 +106,12 @@ type Options struct {
 	// Origin returns the screen position of a window's top-left corner.
 	// Screenshot regions of a window count from there; the model gives
 	// them in screen pixels. nil takes regions as they come.
-	Origin    func(window string) [2]int
+	Origin func(window string) [2]int
+	// OnTask is true when the focused window is the task's window or
+	// belongs to the same app, such as its dialog; else it names the
+	// focused window. Nil does not pin the task to its window; see
+	// holdFocus.
+	OnTask    func(window string) (on bool, focused string)
 	Tabs      func() (string, error)
 	SwitchTab func(window string, n int) (changed bool, err error)
 	// Shell gives the model the shell tool: commands on the human's
@@ -298,6 +306,10 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		tools = append([]block{watchTool}, tools...)
 		sys += watchPrompt
 	}
+	if len(o.T3Hosts) > 0 || o.Inbox != nil {
+		tools = append([]block{inboxTool}, tools...)
+		sys += inboxPrompt
+	}
 	if len(o.T3Hosts) > 0 {
 		tools = append([]block{t3Tool}, tools...)
 		sys += fmt.Sprintf(t3Prompt, t3Names(o.T3Hosts))
@@ -305,6 +317,12 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 	if o.Journal != "" {
 		tools = append([]block{recallTool}, tools...)
 		sys += fmt.Sprintf(recallPrompt, time.Now().Format("Monday 2006-01-02"))
+	}
+	readOnlyTask := ReadOnly(task)
+	if readOnlyTask {
+		tools = readOnly(tools)
+		sys += readOnlyPrompt
+		fmt.Fprintln(o.Log, "  read-only task")
 	}
 	fails := 0 // turns in a row with a failed tool call
 	for st.Turns < o.MaxTurns {
@@ -343,6 +361,10 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					args = map[string]any{}
 				}
 				delete(args, "ack") // only the human's yes, below in call, sets it
+				if why := readOnlyRefusal(b["name"], args); readOnlyTask && why != "" {
+					results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "is_error": true, "content": []block{{"type": "text", "text": why}}})
+					continue
+				}
 				if !offered(tools, b["name"]) {
 					fmt.Fprintf(o.Log, "  refused tool %v: not offered\n", b["name"])
 					results = append(results, block{"type": "tool_result", "tool_use_id": b["id"], "is_error": true,
@@ -404,6 +426,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					content, isErr = remember(o, args)
 				case "recall":
 					content, isErr = recall(o, args)
+				case "inbox":
+					content, isErr = inbox(ctx, o, args)
 				case "t3":
 					content, isErr = t3Call(ctx, o, args)
 				case "watch_for":
@@ -706,6 +730,9 @@ func hotkey(ctx context.Context, cs Session, o *Options, args map[string]any) ([
 	if selectCopy(keys) {
 		return fail(errSelectCopy)
 	}
+	if err := holdFocus(ctx, *o); err != nil {
+		return fail(err)
+	}
 	if err := o.Overlay.Acquire(ctx); err != nil {
 		return fail(err)
 	}
@@ -757,6 +784,9 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 	var before string
 	start := time.Now()
 	if name == "steps" || name == "click" {
+		if err := holdFocus(ctx, o); err != nil {
+			return []block{{"type": "text", "text": err.Error()}}, true
+		}
 		if err := o.Overlay.Acquire(ctx); err != nil {
 			return []block{{"type": "text", "text": err.Error()}}, true
 		}

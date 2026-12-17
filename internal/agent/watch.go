@@ -34,5 +34,8 @@ func watchFor(o Options, args map[string]any) ([]block, bool) {
 	if err != nil {
 		return []block{{"type": "text", "text": fmt.Sprint(err)}}, true
 	}
+	if args["action"] == "list" && o.Overlay != nil { // the panel shows them; "stop watch 2" ends one
+		o.Overlay.Show("Watches", text+"\nSay \"stop watch N\" to end one.", "")
+	}
 	return []block{{"type": "text", "text": text}}, false
 }

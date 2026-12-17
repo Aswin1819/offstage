@@ -178,6 +178,7 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 		return b.String()
 	})
 	w.log = e.Stderr
+	inboxExtra := func() string { return openAlerts() + "\n" + w.list() }
 	for {
 		ov, err := startOverlay()
 		if err != nil {
@@ -191,13 +192,13 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 			select {
 			case task := <-ov.Tasks:
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: turns,
-					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call, Auto: auto}, timeout, memPath)
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call, Auto: auto, Inbox: inboxExtra}, timeout, memPath)
 			case task := <-watched:
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: turns,
-					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call, Auto: auto}, timeout, memPath)
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call, Auto: auto, Inbox: inboxExtra}, timeout, memPath)
 			case task := <-queued: // a job, such as a brief, reads more than one page: give it twice the budget
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: 2 * turns,
-					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call, Auto: auto}, 2*timeout, memPath)
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov), Watch: w.call, Auto: auto, Inbox: inboxExtra}, 2*timeout, memPath)
 			case <-ov.Done:
 				break tasks
 			}
@@ -315,6 +316,9 @@ func serveTask(e *Env, cs agent.Session, ov *agent.Overlay, task string, o agent
 	}()
 	ov.Busy(true)
 	defer ov.Busy(false)
+	if agent.IsResume(task) { // before this task joins the journal
+		task = agent.ResumeTask(agent.DefaultJournalDir(), task)
+	}
 	var trace bytes.Buffer // for the journal
 	o.Log = io.MultiWriter(o.Log, &trace)
 	o.Journal = agent.DefaultJournalDir()
@@ -433,6 +437,15 @@ func desktopContext(o *agent.Options) {
 			return [2]int{}
 		}
 		return w.At
+	}
+	o.OnTask = func(addr string) (bool, string) {
+		f, err := focusedWindow("")
+		if err != nil || f.Address == addr {
+			return true, ""
+		}
+		task, err := findWindow(d, addr)
+		// a dialog of the task's app, or a task window that is gone, does not pause it
+		return err != nil || f.PID == task.PID || f.Class == task.Class, f.Class + ": " + f.Title
 	}
 	o.Tabs = func() (string, error) { return tabList(d) }
 	o.SwitchTab = func(addr string, n int) (bool, error) { return switchTab(d, addr, n) }
