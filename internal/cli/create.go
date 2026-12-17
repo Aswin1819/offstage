@@ -3,11 +3,15 @@ package cli
 import (
 	"flag"
 	"fmt"
+	"runtime"
 
 	"github.com/hexadecimil/offstage/internal/config"
 	"github.com/hexadecimil/offstage/internal/screen"
 	"github.com/hexadecimil/offstage/internal/session"
 )
+
+// createOS is runtime.GOOS; tests change it.
+var createOS = runtime.GOOS
 
 func runCreate(e *Env) int {
 	fs := e.flags("create")
@@ -18,6 +22,11 @@ func runCreate(e *Env) int {
 	asJSON := fs.Bool("json", false, "print the record as JSON")
 	if err := e.parse(fs); err != nil {
 		return ExitUsage
+	}
+	if createOS != "linux" {
+		return e.fail(screen.Errf(screen.CodeUnsupportedKind,
+			"on Windows, use the MCP tool screen_create with kind=windows-apps or kind=windows-chrome; headless Bare browsing uses browser_open",
+			"offstage create works only on Linux"))
 	}
 	w, h, err := parseSize(*size)
 	if err != nil {
