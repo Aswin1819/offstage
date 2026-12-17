@@ -9,7 +9,8 @@
 //!   {"cursor":[x,y]}   glide the agent cursor there
 //!   {"click":[x,y]}    ring at x,y
 //!   {"say":"text"}     bubble next to the agent cursor ("" hides it)
-//!   {"ask":"text"}     approval card; the reply line is {"answer":"yes"|"no"}
+//!   {"ask":"text"}     approval card; the reply line is {"answer":"yes"|"no","by":"click"|"countdown"};
+//!                      clicks in its first second do not count
 //!   {"show":{"title":"..","text":"..","image":"/path.png"}}
 //!                      a panel with a close button; null fades it out
 //!   {"ink":[{"kind":"highlight","boxes":[[x,y,w,h]],"label":"..","color":"amber"},
@@ -68,6 +69,7 @@ const POP: f64 = 0.45; // the agent and the bubble pop in
 const PANEL_IN: f64 = 0.28; // the panel slides in
 const PANEL_OUT: f64 = 0.16; // and out, faster
 const CARD_IN: f64 = 0.24;
+const CARD_ARM: f64 = 1.0; // the card takes clicks only after this many seconds
 const FADE: f64 = 0.35; // and fade out
 static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
@@ -425,7 +427,9 @@ fn build(app: &gtk4::Application) {
             }
             // buttons sink while pressed and act on release
             s.close_down = s.close().is_some_and(|c| inside(c, x, y));
-            s.card_down = s.ask.as_ref().and_then(|_| card_button(&s, x, y));
+            // a click in the card's first second was meant for what was there before
+            let armed = since(s.ask_at, Instant::now()) >= CARD_ARM;
+            s.card_down = s.ask.as_ref().filter(|_| armed).and_then(|_| card_button(&s, x, y));
             s.blank = false;
         });
     }
@@ -440,7 +444,7 @@ fn build(app: &gtk4::Application) {
             }
             if let (Some(yes), Some((_, client))) = (card, s.ask.clone()) {
                 if card_button(&s, x, y) == Some(yes) {
-                    s.send(client, &format!(r#"{{"answer":"{}"}}"#, if yes { "yes" } else { "no" }));
+                    s.send(client, &format!(r#"{{"answer":"{}","by":"click"}}"#, if yes { "yes" } else { "no" }));
                     (s.ask, s.ask_until) = (None, None);
                 }
             }
@@ -658,7 +662,7 @@ fn build(app: &gtk4::Application) {
         if let (Some(t), Some((_, client))) = (s.ask_until, s.ask.clone()) {
             if now >= t {
                 // nobody cancelled: the action runs
-                s.send(client, r#"{"answer":"yes"}"#);
+                s.send(client, r#"{"answer":"yes","by":"countdown"}"#);
                 (s.ask, s.ask_until) = (None, None);
                 region = true;
             }
