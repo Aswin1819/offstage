@@ -68,6 +68,12 @@ impl Ink {
             }
             "box" if p.len() >= 2 => vec![rect(corners(p[0], p[1]))],
             "box" if p.len() == 1 => vec![rect((p[0].0 - 30.0, p[0].1 - 22.0, 60.0, 44.0))],
+            "arrow" if !self.boxes.is_empty() => {
+                // from the left to the start of the words, or from below
+                // when they start at the screen's left edge
+                let (x, y, w, h) = self.boxes[0];
+                vec![if x > 110.0 { shorten(&[(x - 100.0, y + h / 2.0 + 56.0), (x - 2.0, y + h / 2.0)]) } else { shorten(&[(x + w / 2.0 + 70.0, y + h + 90.0), (x + w / 2.0, y + h + 2.0)]) }]
+            }
             "arrow" if p.len() == 1 => vec![shorten(&[(p[0].0 + 120.0, p[0].1 + 84.0), p[0]])],
             "arrow" if p.len() >= 2 => vec![shorten(&p[..2])],
             "line" | "path" => vec![p.clone()],
@@ -173,7 +179,7 @@ impl Ink {
     fn label_at(&self, cr: &Context) -> (f64, f64) {
         cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
         cr.set_font_size(14.0);
-        if let Some(&(x, y, _, h)) = self.boxes.first() {
+        if let (Some(&(x, y, _, h)), false) = (self.boxes.first(), self.kind == "arrow") {
             return if y > 40.0 { (x - 3.0, y - 34.0) } else { (x - 3.0, y + h + 8.0) };
         }
         let end = match self.kind.as_str() {

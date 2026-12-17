@@ -718,7 +718,7 @@ fn frame(s: &mut State, now: Instant) {
     }
     s.sparks.retain(|p| now.duration_since(p.born).as_secs_f64() < p.life);
     s.ink.retain(|i| now.saturating_duration_since(i.at).as_secs_f64() < ink::LIFE);
-    if since(s.ink_closing, now) >= ink::OUT {
+    if s.ink_closing.is_some() && since(s.ink_closing, now) >= ink::OUT {
         (s.ink, s.ink_closing) = (vec![], None);
     }
     if s.panel_closing.is_some() && since(s.panel_closing, now) >= PANEL_OUT {
