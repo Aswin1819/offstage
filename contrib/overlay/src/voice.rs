@@ -308,6 +308,12 @@ impl Voice {
     pub fn active(&self) -> bool {
         self.phase != Phase::Off || self.auto
     }
+
+    /// listening is true while the human talks or Wispr's text comes: the
+    /// box is then hidden, and the orb in the corner shows it.
+    pub fn listening(&self) -> bool {
+        self.active() && self.phase != Phase::Writing
+    }
 }
 
 /// Input is what the human does on a real keyboard or pointer.
@@ -443,6 +449,7 @@ mod tests {
         let t0 = Instant::now();
         let mut v = Voice::default();
         assert_eq!(v.key(true, t0), [Effect::Latch(true), Effect::Show(true), Effect::Hint(HINT_HOLD)]);
+        assert!(v.listening(), "holding the key: the box hides and the orb shows it");
         assert!(v.key(false, ms(t0, 900)).is_empty());
         let fx = v.tick(ms(t0, 916), "", None, false, false);
         assert!(fx.contains(&Effect::Latch(false)) && fx.contains(&Effect::Keyboard(true)), "{fx:?}");
@@ -524,6 +531,7 @@ mod tests {
         let t0 = Instant::now();
         let mut v = Voice::default();
         assert_eq!(v.write(), [Effect::Keyboard(true), Effect::Show(true), Effect::Hint(HINT_WRITE)]);
+        assert!(v.active() && !v.listening(), "a typed task shows the box");
         assert!(v.active());
         assert!(v.acquire(3).is_empty(), "the agent must wait while the human types");
         assert!(v.tick(ms(t0, 60_000), "open fi", Some(t0), false, false).is_empty(), "no timeout, no send on a pause");

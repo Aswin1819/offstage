@@ -293,7 +293,7 @@ impl State {
     }
     /// animating is true while anything on the overlay moves or shows.
     fn animating(&self, now: Instant) -> bool {
-        self.visible(now) > 0.0 || self.voice.auto || !self.rings.is_empty() || !self.sparks.is_empty() || !self.trail.is_empty() || !self.ink.is_empty() || self.ask.is_some()
+        self.visible(now) > 0.0 || self.voice.listening() || !self.rings.is_empty() || !self.sparks.is_empty() || !self.trail.is_empty() || !self.ink.is_empty() || self.ask.is_some()
             || self.panel_closing.is_some() || since(self.panel_at, now) < 0.4
     }
     fn send(&mut self, client: usize, line: &str) {
@@ -930,6 +930,9 @@ fn apply(s: &mut State, fx: Vec<Effect>, entry: &gtk4::Entry, win: &gtk4::Applic
             Effect::Stop => stop(s, "Stopped."),
         }
     }
+    // while the human talks, Wispr still types into the box, but it stays
+    // out of sight: the orb in the corner shows that the overlay listens
+    entry.set_opacity(if s.voice.listening() { 0.0 } else { 1.0 });
 }
 
 /// stop tells every client to stop its task.
@@ -987,9 +990,9 @@ fn input_region(win: &gtk4::ApplicationWindow, s: &State) {
         if s.shown {
             let _ = region.union_rectangle(&rect(s.pill()));
         }
-        if s.voice.active() {
+        if s.voice.active() && !s.voice.listening() {
             let _ = region.union_rectangle(&rect(s.text_box()));
-        } else if s.resting() {
+        } else if s.resting() && !s.voice.listening() {
             let _ = region.union_rectangle(&rect(s.orb()));
         }
         if s.ask.is_some() {
@@ -1154,7 +1157,6 @@ fn draw(cr: &Context, s: &State) {
     for i in &s.ink {
         i.draw(cr, now, s.ink_closing);
     }
-    draw_levels(cr, s, t);
     if vis > 0.0 || s.resting() {
         draw_agent(cr, s, now, t, vis);
     }
@@ -1175,11 +1177,15 @@ fn draw_agent(cr: &Context, s: &State, now: Instant, t: f64, vis: f64) {
     let (x, y) = (s.pos.0 + sway, s.pos.1 + bob);
     let hue = 0.5 + 0.5 * (t * 0.7).sin();
     let breath = (t * 2.0 * PI / 1.8).sin();
-    glow(cr, x, y, (30.0 + 5.0 * breath) * scale, mix(hue), 0.45 * orb);
+    // while the human talks, the orb turns red, and in auto mode it swells with the voice
+    let listening = s.voice.listening();
+    let level = if s.voice.auto { s.voice.levels.back().copied().unwrap_or(0.0) as f64 } else { 0.0 };
+    let tint = |c: (f64, f64, f64)| if listening { RED } else { c };
+    glow(cr, x, y, (30.0 + 5.0 * breath + 14.0 * level) * scale, tint(mix(hue)), 0.45 * orb);
     // the core: a bright sphere with a highlight
     let r = 7.5 * scale;
     let g = cairo::RadialGradient::new(x - r * 0.35, y - r * 0.35, 0.5, x, y, r);
-    let (c1, c2) = (mix(hue * 0.5), mix(1.0 - hue * 0.5));
+    let (c1, c2) = (tint(mix(hue * 0.5)), tint(mix(1.0 - hue * 0.5)));
     g.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, orb);
     g.add_color_stop_rgba(0.35, c1.0, c1.1, c1.2, orb);
     g.add_color_stop_rgba(1.0, c2.0, c2.1, c2.2, orb);
@@ -1190,14 +1196,14 @@ fn draw_agent(cr: &Context, s: &State, now: Instant, t: f64, vis: f64) {
     cr.set_line_width(1.5);
     let _ = cr.stroke();
     // orbiting motes: quick while the agent works, slow while it waits
-    let (speed, alpha) = if s.busy && !moving { (2.4, 0.95) } else { (0.6, 0.45) };
+    let (speed, alpha) = if listening { (3.2, 0.95) } else if s.busy && !moving { (2.4, 0.95) } else { (0.6, 0.45) };
     for i in 0..3 {
         let base = t * speed + i as f64 * 2.0 * PI / 3.0;
         for tail in 0..6 {
             let a = base - tail as f64 * 0.09;
             let (ox, oy) = (x + 17.0 * scale * a.cos(), y + 17.0 * scale * a.sin() * 0.85);
             let f = 1.0 - tail as f64 / 6.0;
-            rgba(cr, mix(i as f64 / 2.0), alpha * f * orb);
+            rgba(cr, tint(mix(i as f64 / 2.0)), alpha * f * orb);
             cr.arc(ox, oy, 2.2 * f + 0.4, 0.0, 2.0 * PI);
             let _ = cr.fill();
         }
@@ -1339,29 +1345,6 @@ fn draw_bubble(cr: &Context, s: &State, now: Instant, vis: f64) {
         }
     }
     let _ = cr.restore();
-}
-
-/// draw_levels shows the microphone level above the text box in auto mode,
-/// so that the human sees that the overlay hears them: a mirrored wave that
-/// shifts from teal to violet.
-fn draw_levels(cr: &Context, s: &State, t: f64) {
-    if !s.voice.auto {
-        return;
-    }
-    let (bx, by, bw, _) = s.text_box();
-    let n = s.voice.levels.len();
-    let step = bw / 40.0;
-    let mid = by - 28.0;
-    for (i, l) in s.voice.levels.iter().enumerate() {
-        let shimmer = 0.5 + 0.5 * (t * 3.0 + i as f64 * 0.4).sin();
-        let h = 3.0 + 22.0 * *l as f64 + 2.0 * shimmer;
-        let x = bx + bw - (n - i) as f64 * step;
-        let c = mix(i as f64 / 40.0);
-        glow(cr, x + step * 0.3, mid, h * 0.9, c, 0.12 + 0.2 * *l as f64);
-        rgba(cr, c, 0.55 + 0.45 * *l as f64);
-        rounded(cr, x, mid - h / 2.0, step * 0.55, h, step * 0.27);
-        let _ = cr.fill();
-    }
 }
 
 fn draw_card(cr: &Context, s: &State) {
