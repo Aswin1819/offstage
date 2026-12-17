@@ -285,6 +285,20 @@ func desktopContext(o *agent.Options) {
 		return manage(d, action, target, ws)
 	}
 	o.Clipboard = clipboard
+	o.Text = func(addr string) (string, error) {
+		wins, err := d.Windows()
+		if err != nil {
+			return "", err
+		}
+		for _, w := range wins {
+			if w.Address == addr || w.Class == addr {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				return perceive.WindowText(ctx, w)
+			}
+		}
+		return "", fmt.Errorf("window %s is gone", addr)
+	}
 	o.Shell = true
 	o.Browser = func(addr string) bool {
 		wins, _ := d.Windows()

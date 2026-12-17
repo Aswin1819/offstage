@@ -171,9 +171,9 @@ func windowTree(objs []accessible, w hypr.Client) ([]accessible, error) {
 	}
 	tops, match := 0, ""
 	for _, o := range objs {
-		if o.Parent != "" && role[atspiKey(o.Bus, o.Parent)] == "application" && windowRoles[o.Role] {
+		if o.Parent != "" && role[atspiKey(o.Bus, o.Parent)] == "application" && windowRoles[o.Role] && o.Name != "" { // Chrome keeps hidden unnamed frames
 			tops++
-			if match == "" && o.Name == w.Title {
+			if match == "" && sameTitle(o.Name, w.Title) {
 				match = atspiKey(o.Bus, o.Path)
 			}
 		}

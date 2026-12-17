@@ -173,7 +173,7 @@ func TestPlainStep(t *testing.T) {
 	for in, want := range map[string]string{
 		`click role=button name="Click to start a search"`: "Clicking Click to start a search",
 		`type role=combobox name~"Search" "Qilin Lab"`:     "Typing Qilin Lab",
-		`key Return`:                    "Pressing Return",
+		`key Return`:                    "",
 		`key type google chrome`:        "Typing google chrome",
 		`click ref=e174`:                "Clicking",
 		`expect role=link name~"Qilin"`: "",
@@ -260,5 +260,28 @@ func TestLookFallsBackToOCR(t *testing.T) {
 	res, bad := call(context.Background(), cs, Options{Screen: "desktop", Window: "0x1", Log: io.Discard, seen: &seen}, "snapshot", nil)
 	if bad || !strings.Contains(fmt.Sprint(res), "Feed") {
 		t.Fatalf("call snapshot: %v %v", res, bad)
+	}
+}
+
+func TestReadText(t *testing.T) {
+	text := strings.Repeat("é", textPage+5)
+	o := Options{Log: io.Discard, Text: func(string) (string, error) { return text, nil }}
+	got, isErr := readText(o, map[string]any{})
+	if isErr || !strings.HasPrefix(got[0]["text"].(string), fmt.Sprintf("Characters 0-%d of %d. To read on, call read_text with offset %d.", textPage, textPage+5, textPage)) {
+		t.Fatalf("first page: %v", got[0]["text"].(string)[:80])
+	}
+	got, _ = readText(o, map[string]any{"offset": float64(textPage)})
+	if want := fmt.Sprintf("Characters %d-%d of %d.\néééés", textPage, textPage+5, textPage+5); got[0]["text"] != want[:len(want)-1]+"é" {
+		t.Fatalf("last page: %q", got[0]["text"])
+	}
+	for keys, want := range map[string]bool{
+		"ctrl+a\nctrl+c":         true,
+		"key Ctrl+A\nkey ctrl+c": true,
+		"ctrl+alt+t\nctrl+c":     false,
+		"ctrl+a\nctrl+v":         false,
+	} {
+		if selectCopy(strings.Split(keys, "\n")) != want {
+			t.Errorf("selectCopy(%q) != %v", keys, want)
+		}
 	}
 }

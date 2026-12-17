@@ -85,6 +85,9 @@ type Options struct {
 	// full accessibility tree, so the agent reads it without OCR, which takes
 	// seconds a read. nil reads every window with OCR too.
 	Browser func(window string) bool
+	// Text returns all the text of a window, also the parts out of view,
+	// without keys, scrolling or the clipboard. nil leaves out read_text.
+	Text func(window string) (string, error)
 	// Shell gives the model the shell tool: commands on the human's
 	// computer, with their own tools.
 	Shell bool
@@ -216,6 +219,10 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		tools = append([]block{clipboardTool}, tools...)
 	}
 	tools = append([]block{waitTool}, tools...)
+	if o.Text != nil {
+		tools = append([]block{readTextTool}, tools...)
+		sys += textPrompt
+	}
 	if o.Overlay != nil {
 		tools = append([]block{annotateTool, showTool}, tools...)
 		o.Overlay.Ink(nil) // the last task's marks
@@ -326,6 +333,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					content = []block{{"type": "text", "text": "Shown to the human."}}
 				case "web":
 					content, isErr = web(ctx, cs, o, args)
+				case "read_text":
+					content, isErr = readText(o, args)
 				case "schedule":
 					content, isErr = schedule(ctx, o, args)
 				case "remember":
@@ -624,14 +633,21 @@ func hotkey(ctx context.Context, cs Session, o *Options, args map[string]any) ([
 	}
 	logCall(o.Log, "hotkey", args)
 	fail := func(err error) ([]block, bool) { return []block{{"type": "text", "text": err.Error()}}, true }
+	if selectCopy(keys) {
+		return fail(errSelectCopy)
+	}
 	if err := o.Overlay.Acquire(ctx); err != nil {
 		return fail(err)
 	}
 	var said []string
 	for _, k := range keys {
-		said = append(said, plain("key "+k))
+		if w := plain("key " + k); w != "" {
+			said = append(said, w)
+		}
 	}
-	o.Overlay.Say(strings.Join(said, " · "))
+	if len(said) > 0 {
+		o.Overlay.Say(strings.Join(said, " · "))
+	}
 	focus, summary, err := o.Hotkey(keys)
 	o.Overlay.Release()
 	if err != nil {
@@ -685,6 +701,9 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 			time.Sleep(Glide) // let the human see where the agent clicks
 		}
 	case "steps":
+		if selectCopy(strings.Split(fmt.Sprint(args["steps"]), "\n")) {
+			return []block{{"type": "text", "text": errSelectCopy.Error()}}, true
+		}
 		var said []string
 		for _, l := range strings.Split(fmt.Sprint(args["steps"]), "\n") {
 			if w := plain(strings.TrimSpace(l)); w != "" {
@@ -941,7 +960,7 @@ func plain(step string) string {
 		if t, ok := strings.CutPrefix(rest, "type "); ok { // a hotkey entry
 			return "Typing " + t
 		}
-		return "Pressing " + rest
+		return "" // a key press is a helper: the human sees what it does
 	}
 	return ""
 }
