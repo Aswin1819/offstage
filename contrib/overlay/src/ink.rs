@@ -19,6 +19,7 @@ pub struct Ink {
     points: Vec<(f64, f64)>,
     label: String,
     color: (f64, f64, f64),
+    label_xy: (f64, f64), // where the label goes, picked off text
     pub at: Instant,
 }
 
@@ -41,11 +42,15 @@ impl Ink {
                     Some("green") => (0.4, 0.86, 0.48),
                     _ => mix(0.0),
                 },
+                label_xy: (0.0, 0.0),
                 at: start + Duration::from_secs_f64(STAGGER * i as f64),
             })
             .collect();
         for i in ink.iter_mut().filter(|i| i.kind == "arrow" && !i.boxes.is_empty()) {
             i.points = arrow_to(&i.boxes, avoid);
+        }
+        for i in ink.iter_mut().filter(|i| !i.label.is_empty()) {
+            i.label_xy = i.label_spot(avoid);
         }
         ink
     }
@@ -168,30 +173,37 @@ impl Ink {
         }
         if !self.label.is_empty() {
             let la = a * ((age - 0.3) / 0.25).clamp(0.0, 1.0);
-            let (lx, ly) = self.label_at(cr);
+            cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
+            cr.set_font_size(14.0);
+            let (lx, ly) = self.label_xy;
             let rise = 6.0 * (1.0 - ease_out(((age - 0.3) / 0.3).clamp(0.0, 1.0)));
             pill(cr, lx, ly + rise, &self.label, col, la);
         }
     }
 
-    /// label_at picks where the label goes: above text marks, or past the
-    /// end of a shape.
-    fn label_at(&self, cr: &Context) -> (f64, f64) {
-        cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
-        cr.set_font_size(14.0);
-        if let (Some(&(x, y, _, h)), false) = (self.boxes.first(), self.kind == "arrow") {
-            return if y > 40.0 { (x - 3.0, y - 34.0) } else { (x - 3.0, y + h + 8.0) };
+    /// label_spot picks where the label goes: at the tail of an arrow, or
+    /// next to the mark where it covers the least text.
+    fn label_spot(&self, avoid: &[Rect]) -> (f64, f64) {
+        let size = (8.5 * self.label.chars().count() as f64 + 20.0, 28.0);
+        if matches!(self.kind.as_str(), "arrow" | "line" | "path") {
+            let tail = self.strokes().first().and_then(|s| s.first().copied()).unwrap_or_default();
+            return (tail.0 - 10.0, tail.1 + 6.0);
         }
-        let end = match self.kind.as_str() {
-            "arrow" | "line" | "path" => self.strokes().first().and_then(|s| s.first().copied()),
-            "label" => self.points.first().copied(),
-            _ => {
-                let (x, y, _, h) = self.bounds();
-                Some((x, y + h + 8.0))
-            }
+        if self.kind == "label" {
+            return self.points.first().copied().unwrap_or_default();
+        }
+        let (x, y, w, h) = self.bounds();
+        let tries = [
+            (x + w + 10.0, y + h / 2.0 - 14.0), // right
+            (x, y - 36.0),                      // above
+            (x, y + h + 8.0),                   // below
+            (x - size.0 - 10.0, y + h / 2.0 - 14.0), // left
+        ];
+        let cost = |&(lx, ly): &(f64, f64)| -> f64 {
+            let r = (lx, ly, size.0, size.1);
+            (if lx < 0.0 || ly < 0.0 { 1e9 } else { 0.0 }) + avoid.iter().map(|&b| overlap(r, b)).sum::<f64>()
         };
-        let (x, y) = end.unwrap_or_default();
-        (x - 10.0, y + 6.0)
+        *tries.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))).unwrap()
     }
 }
 
