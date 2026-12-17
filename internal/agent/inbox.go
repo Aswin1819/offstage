@@ -9,7 +9,7 @@ import (
 )
 
 const inboxPrompt = `
-When the human asks what needs them, or for their inbox, call inbox once: it gathers the T3 Code threads that wait for them or finished, the open alerts and the watches. Answer in a few short lines, the things that wait for them first.`
+When the human asks what needs them, or for their inbox, call inbox once: it gathers the T3 Code threads that wait for them or finished, the open alerts and the watches. Answer in a few short lines: the threads that wait for them first, then every open alert by name, then the watches. Leave out a part only when it is empty.`
 
 var inboxTool = block{
 	"name":        "inbox",
