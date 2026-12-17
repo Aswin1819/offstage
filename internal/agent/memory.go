@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Memory keeps the conversation of earlier tasks in a file, so that a
@@ -22,9 +23,18 @@ type Memory struct {
 
 // Task is one task, or a note that replaced forgotten tasks.
 type Task struct {
-	ID       int     `json:"id"`
-	Messages []block `json:"messages"`
+	ID       int       `json:"id"`
+	At       time.Time `json:"at,omitzero"` // when the task began
+	Messages []block   `json:"messages"`
 }
+
+// The memory keeps the tasks of the last memoryAge, at most memoryMax of
+// them: it goes into every model call. The journal keeps the older ones
+// for recall.
+const (
+	memoryAge = time.Hour
+	memoryMax = 6
+)
 
 // DefaultMemoryPath is $XDG_STATE_HOME/offstage/agent-context.json.
 func DefaultMemoryPath() string {
@@ -132,7 +142,9 @@ func (m *Memory) summary(current int) string {
 func (m *Memory) begin(msgs []block) int {
 	id := m.Next
 	m.Next++
-	m.Tasks = append(m.Tasks, Task{ID: id, Messages: msgs})
+	now := time.Now()
+	m.Tasks = slices.DeleteFunc(m.Tasks, func(t Task) bool { return now.Sub(t.At) > memoryAge })
+	m.Tasks = append(m.Tasks[max(0, len(m.Tasks)-memoryMax+1):], Task{ID: id, At: now, Messages: msgs})
 	return id
 }
 
@@ -165,7 +177,7 @@ func (m *Memory) forget(ids []int, note string, current int) string {
 		return "Nothing forgotten: no such earlier task."
 	}
 	if note = strings.TrimSpace(note); note != "" {
-		n := Task{ID: m.Next, Messages: []block{
+		n := Task{ID: m.Next, At: time.Now(), Messages: []block{
 			{"role": "user", "content": []block{{"type": "text", "text": fmt.Sprintf("[task %d] Note on forgotten tasks %s: %s", m.Next, strings.Join(dropped, ", "), note)}}},
 			{"role": "assistant", "content": []block{{"type": "text", "text": "Noted."}}},
 		}}
@@ -211,7 +223,7 @@ var forgetTool = block{
 }
 
 const memoryPrompt = `
-You keep a memory of earlier tasks with the human; each starts with [task N]. Use it to understand follow-ups such as "reply to him too". The memory costs tokens on every call, so call forget for earlier tasks that do not help with the current one.`
+You keep a memory of earlier tasks with the human; each starts with [task N]. Use it to understand follow-ups such as "reply to him too". The memory costs tokens on every call, so call forget for earlier tasks that do not help with the current one. It keeps only the tasks of the last hour; call recall for older ones.`
 
 // noImages replaces each image block by a short text, so that no screenshot
 // reaches the disk: the file keeps only text.

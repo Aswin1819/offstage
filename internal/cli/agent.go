@@ -175,7 +175,7 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 				b.WriteString(t.Text)
 			}
 		}
-		return b.String()
+		return cur.Load().Unseen(b.String()) // not the bubble's own words
 	})
 	w.log = e.Stderr
 	inboxExtra := func() string { return openAlerts() + "\n" + w.list() }

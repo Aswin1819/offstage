@@ -520,7 +520,7 @@ func lookAt(ctx context.Context, cs Session, o Options, source string) (string, 
 	if err != nil {
 		return "", err
 	}
-	text := resultText(res)
+	text := o.Overlay.Unseen(resultText(res))
 	if res.IsError && source != "ocr" && treeless(text) {
 		if text, err = lookAt(ctx, cs, o, "ocr"); err == nil && o.seen != nil && source == "mixed" {
 			*o.seen = text
@@ -851,7 +851,7 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 	for _, c := range res.Content {
 		switch c := c.(type) {
 		case *mcp.TextContent:
-			out = append(out, block{"type": "text", "text": shotNote(c.Text)})
+			out = append(out, block{"type": "text", "text": shotNote(o.Overlay.Unseen(c.Text))})
 		case *mcp.ImageContent:
 			out = append(out, block{"type": "image", "source": block{"type": "base64", "media_type": c.MIMEType, "data": base64.StdEncoding.EncodeToString(c.Data)}})
 		}
@@ -879,7 +879,7 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 		}
 	}
 	if name == "snapshot" && !res.IsError && o.seen != nil {
-		*o.seen = resultText(res)
+		*o.seen = o.Overlay.Unseen(resultText(res))
 	}
 	if before != "" {
 		w := watch(ctx, cs, o, before, start)

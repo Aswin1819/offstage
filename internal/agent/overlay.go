@@ -9,8 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 )
 
 // Overlay talks to offstage-overlay (contrib/overlay), which draws the
@@ -23,6 +27,9 @@ type Overlay struct {
 	Stopped chan struct{} // gets a value when the human presses Stop
 	Tasks   chan string   // tasks that the human spoke or typed into the overlay
 	Done    chan struct{} // closed when the overlay goes away
+
+	mu    sync.Mutex
+	drawn []string // the overlay's last texts, in ownKey form, so that OCR can skip them
 }
 
 // OverlaySocket is the socket path of offstage-overlay.
@@ -99,6 +106,76 @@ func (o *Overlay) send(m map[string]any) {
 	}
 	b, _ := json.Marshal(m)
 	_, _ = o.conn.Write(append(b, '\n'))
+	var texts []string
+	if t, ok := m["say"].(string); ok {
+		texts = append(texts, t)
+	}
+	if t, ok := m["ask"].(string); ok {
+		texts = append(texts, t)
+	}
+	if sh, ok := m["show"].(map[string]any); ok {
+		texts = append(texts, fmt.Sprint(sh["title"]), fmt.Sprint(sh["text"]))
+	}
+	if len(texts) > 0 {
+		o.mu.Lock()
+		for _, t := range texts {
+			o.drawn = append(o.drawn, ownKey(t))
+		}
+		o.drawn = o.drawn[max(0, len(o.drawn)-8):]
+		o.mu.Unlock()
+	}
+}
+
+// ownKey keeps only the lower-case letters and digits of s: OCR gets
+// spaces and punctuation wrong more often than letters.
+func ownKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, s)
+}
+
+var ocrLine = regexp.MustCompile(`^\s*\[o\d+\] \S+ "((?:[^"\\]|\\.)+)".*? \((-?\d+),(-?\d+)\)`)
+
+// Unseen drops the OCR lines of view that read the overlay's own bubble,
+// card or panel, so that the agent does not take its words for the app's.
+// A line of 12 or more letters from the overlay's text marks the overlay's
+// area. A shorter line drops only near such a line, so that a single word
+// of the app, such as a button that the bubble names, stays.
+func (o *Overlay) Unseen(view string) string {
+	if o == nil {
+		return view
+	}
+	o.mu.Lock()
+	drawn := append([]string(nil), o.drawn...)
+	o.mu.Unlock()
+	ours := func(k string) bool {
+		return len(k) >= 3 && slices.ContainsFunc(drawn, func(d string) bool { return strings.Contains(d, k) })
+	}
+	type at struct{ x, y int }
+	var marks []at
+	lines := strings.Split(view, "\n")
+	for _, l := range lines {
+		if m := ocrLine.FindStringSubmatch(l); m != nil && len(ownKey(m[1])) >= 12 && ours(ownKey(m[1])) {
+			x, _ := strconv.Atoi(m[2])
+			y, _ := strconv.Atoi(m[3])
+			marks = append(marks, at{x, y})
+		}
+	}
+	kept := lines[:0]
+	for _, l := range lines {
+		if m := ocrLine.FindStringSubmatch(l); m != nil && ours(ownKey(m[1])) {
+			x, _ := strconv.Atoi(m[2])
+			y, _ := strconv.Atoi(m[3])
+			if slices.ContainsFunc(marks, func(p at) bool { return abs(p.x-x) < 300 && abs(p.y-y) < 60 }) {
+				continue
+			}
+		}
+		kept = append(kept, l)
+	}
+	return strings.Join(kept, "\n")
 }
 
 // SuggestTask is the task when the human calls the agent without words.
@@ -228,4 +305,11 @@ func (o *Overlay) Close() error {
 		return nil
 	}
 	return o.conn.Close()
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }

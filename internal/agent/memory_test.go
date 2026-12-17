@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // scriptedModel answers with outs in turn and keeps the request bodies.
@@ -121,5 +123,22 @@ func TestCompactDropsOldScreens(t *testing.T) {
 	s := string(got)
 	if len(s) > 1200 || !strings.Contains(s, "Task: open mail") || !strings.Contains(s, "click name=Inbox") || !strings.Contains(s, "ok: 1 step") || !strings.Contains(s, "Mail is open.") || !strings.Contains(s, `"tool_use_id":"t1"`) {
 		t.Fatalf("%d bytes: %s", len(s), s)
+	}
+}
+
+func TestMemoryPrune(t *testing.T) {
+	m := &Memory{Next: 1}
+	msg := []block{{"role": "user", "content": []block{{"type": "text", "text": "task"}}}}
+	m.Tasks = []Task{{ID: 100, Messages: msg}, {ID: 101, At: time.Now().Add(-2 * time.Hour), Messages: msg}} // no time: from before the cap
+	m.Next = 102
+	for range 8 {
+		m.begin(msg)
+	}
+	var ids []int
+	for _, task := range m.Tasks {
+		ids = append(ids, task.ID)
+	}
+	if want := []int{104, 105, 106, 107, 108, 109}; !slices.Equal(ids, want) {
+		t.Fatalf("kept %v, want %v", ids, want)
 	}
 }
