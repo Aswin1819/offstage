@@ -23,6 +23,7 @@ var webTool = block{
 		"properties": block{
 			"url":    block{"type": "string", "description": "page to read"},
 			"search": block{"type": "string", "description": "words to search for, instead of url"},
+			"offset": block{"type": "integer", "description": "alone: read on from this character of the last page; the text tells where it stopped"},
 		},
 	},
 }
@@ -34,21 +35,26 @@ func web(ctx context.Context, cs Session, o Options, args map[string]any) ([]blo
 	if q, _ := args["search"].(string); q != "" {
 		u = "https://html.duckduckgo.com/html/?q=" + url.QueryEscape(q)
 	}
-	if u == "" {
-		return []block{{"type": "text", "text": "web needs url or search"}}, true
-	}
-	for _, step := range []struct {
+	off, _ := args["offset"].(float64)
+	type step struct {
 		name string
 		args map[string]any
-	}{{"browser_open", map[string]any{"url": u, "session": "agent-web"}}, {"browser_read", map[string]any{"session": "agent-web"}}} {
+	}
+	steps := []step{{"browser_read", map[string]any{"session": "agent-web", "offset": int(off), "max_chars": 12000}}}
+	if u != "" {
+		steps = append([]step{{"browser_open", map[string]any{"url": u, "session": "agent-web"}}}, steps...)
+	} else if off == 0 {
+		return []block{{"type": "text", "text": "web needs url, search or offset"}}, true
+	}
+	for _, step := range steps {
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: step.name, Arguments: step.args})
 		if err != nil {
+			if strings.Contains(err.Error(), "unknown tool") {
+				return []block{{"type": "text", "text": "The hidden browser is still starting. Try again in a few seconds."}}, true
+			}
 			return []block{{"type": "text", "text": err.Error()}}, true
 		}
 		if text := resultText(res); res.IsError || step.name == "browser_read" {
-			if len(text) > 12000 {
-				text = text[:12000] + "\n[cut]"
-			}
 			return []block{{"type": "text", "text": text}}, res.IsError
 		}
 	}

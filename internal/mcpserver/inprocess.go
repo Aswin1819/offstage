@@ -17,7 +17,10 @@ func Connect(ctx context.Context) (*mcp.ClientSession, error) {
 		return nil, err
 	}
 	ct, st := mcp.NewInMemoryTransports()
-	if _, err := newServer(cfg).mcpServer().Connect(ctx, st, nil); err != nil {
+	srv := newServer(cfg)
+	ms := srv.mcpServer()
+	go srv.registerBare(context.Background(), ms) // the hidden browser for the agent's web tool starts in the background
+	if _, err := ms.Connect(ctx, st, nil); err != nil {
 		return nil, err
 	}
 	return mcp.NewClient(&mcp.Implementation{Name: "offstage-agent", Version: version.Version}, nil).Connect(ctx, ct, nil)
