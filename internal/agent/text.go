@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const textPrompt = `
@@ -93,15 +94,15 @@ func tabs(ctx context.Context, cs Session, o *Options, args map[string]any) ([]b
 	if err := o.Overlay.Acquire(ctx); err != nil {
 		return fail(err)
 	}
-	err := o.SwitchTab(win, int(n))
+	changed, err := o.SwitchTab(win, int(n))
 	o.Overlay.Release()
 	if err != nil {
 		return fail(err)
 	}
 	o.Window = win
-	view, err := look(ctx, cs, *o)
-	if err != nil {
-		view = err.Error()
+	if !changed {
+		return []block{{"type": "text", "text": fmt.Sprintf("The shown tab did not change: tab %d was shown already, or the tab list is old. Check the window title before you go on.", int(n))}}, false
 	}
+	view, _ := waitLoaded(ctx, cs, *o, 3*time.Second) // the new page, not the last one
 	return []block{{"type": "text", "text": "Switched.\nScreen now:\n" + view}}, false
 }

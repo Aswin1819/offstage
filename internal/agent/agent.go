@@ -90,8 +90,12 @@ type Options struct {
 	Text func(window string) (string, error)
 	// Tabs lists the open tabs of every browser window, and SwitchTab shows
 	// tab n of a window and focuses it. A nil Tabs leaves out the tabs tool.
+	// Origin returns the screen position of a window's top-left corner.
+	// Screenshot regions of a window count from there; the model gives
+	// them in screen pixels. nil takes regions as they come.
+	Origin    func(window string) [2]int
 	Tabs      func() (string, error)
-	SwitchTab func(window string, n int) error
+	SwitchTab func(window string, n int) (changed bool, err error)
 	// Shell gives the model the shell tool: commands on the human's
 	// computer, with their own tools.
 	Shell bool
@@ -690,6 +694,9 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 			args["source"] = "atspi"
 		}
 	}
+	if name == "screenshot" && o.Origin != nil && o.Window != "" {
+		toWindow(args, o.Origin(o.Window))
+	}
 	logCall(o.Log, name, args)
 	var before string
 	start := time.Now()
@@ -745,7 +752,7 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 	for _, c := range res.Content {
 		switch c := c.(type) {
 		case *mcp.TextContent:
-			out = append(out, block{"type": "text", "text": c.Text})
+			out = append(out, block{"type": "text", "text": shotNote(c.Text)})
 		case *mcp.ImageContent:
 			out = append(out, block{"type": "image", "source": block{"type": "base64", "media_type": c.MIMEType, "data": base64.StdEncoding.EncodeToString(c.Data)}})
 		}

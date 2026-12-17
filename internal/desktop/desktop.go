@@ -169,25 +169,31 @@ func (d Desktop) command(cmd string) error {
 
 type key struct{ mods, key string }
 
-// send presses keys in a window and counts the keys sent when one fails.
-func (d Desktop) send(addr string, keys []key) error {
+// send presses keys in a window. It returns the number of keys sent and,
+// when one fails, the error.
+func (d Desktop) send(addr string, keys []key) (int, error) {
 	if len(keys) == 0 {
-		return nil
+		return 0, nil
 	}
 	w, err := (&Conn{H: d.H}).Window(addr)
 	if err != nil {
-		return fmt.Errorf("0 of %d keys sent: %w", len(keys), err)
+		return 0, fmt.Errorf("0 of %d keys sent: %w", len(keys), err)
 	}
 	if own(w) {
-		return mirrorInputError()
+		return 0, mirrorInputError()
 	}
 	for i, k := range keys {
 		if err := d.H.Command(d.D.SendShortcutCmd(k.mods, k.key, addr)); err != nil {
-			return screen.Errf(screen.CodeHyprland, "", "%d of %d keys sent: %v", i, len(keys), err)
+			return i, screen.Errf(screen.CodeHyprland, "", "%d of %d keys sent: %v", i, len(keys), err)
 		}
 	}
-	return nil
+	return len(keys), nil
 }
+
+// keyNotFound reports a send_shortcut failure that comes from the keymap of
+// the last keyboard used, not from the key: Hyprland looks the key up there,
+// and a virtual keyboard, such as a dictation tool's, may lack it.
+func keyNotFound(err error) bool { return err != nil && strings.Contains(err.Error(), "key not found") }
 
 // Windows lists the human's windows, offstage's own mirrors left out.
 func (d Desktop) Windows() ([]hypr.Client, error) {
@@ -249,7 +255,14 @@ func (d Desktop) Type(addr, text string) error {
 		}
 		keys = append(keys, key{mods, k})
 	}
-	return d.send(addr, keys)
+	n, err := d.send(addr, keys)
+	if keyNotFound(err) { // type the rest on our own keyboard, which has the full keymap
+		if err := d.Focus(addr); err != nil {
+			return err
+		}
+		return d.Hotkey([]string{"type " + string([]rune(text)[n:])})
+	}
+	return err
 }
 
 // Key sends key combinations such as ctrl+l to a window. Every combination
@@ -266,7 +279,16 @@ func (d Desktop) Key(addr string, combos []string) error {
 		}
 		keys = append(keys, key{mods, k})
 	}
-	return d.send(addr, keys)
+	n, err := d.send(addr, keys)
+	if keyNotFound(err) && !slices.ContainsFunc(keys[n:], func(k key) bool { // Hotkey runs the human's shortcuts, which use alt and super
+		return strings.Contains(k.mods, "ALT") || strings.Contains(k.mods, "SUPER")
+	}) {
+		if err := d.Focus(addr); err != nil {
+			return err
+		}
+		return d.Hotkey(combos[n:])
+	}
+	return err
 }
 
 // Close asks a window to close, as the close shortcut does.

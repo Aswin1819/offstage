@@ -351,3 +351,10 @@ func TestLaunchSkipsMirror(t *testing.T) {
 		t.Fatalf("got %d %q %v, want 7 0xb", pid, addr, err)
 	}
 }
+
+func TestKeyNotFound(t *testing.T) {
+	err := errors.New(`hyprland_unreachable: 0 of 29 keys sent: hyprland refused "dispatch hl.dsp.send_shortcut(...)": error: =[C]:-1: send_shortcut: key not found`)
+	if !keyNotFound(err) || keyNotFound(errors.New("no window")) || keyNotFound(nil) {
+		t.Error("keyNotFound misjudges")
+	}
+}

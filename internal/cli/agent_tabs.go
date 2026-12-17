@@ -45,7 +45,7 @@ func tabList(d desktop.Desktop) (string, error) {
 		if !ok && !isFirefox(w.Class) {
 			tabs = stripTabs(w)
 		}
-		fmt.Fprintf(&b, "- window %s, %s, workspace %s:\n", w.Address, w.Class, w.Workspace.Name)
+		fmt.Fprintf(&b, "- window %s, %s, workspace %s, shown now: %s\n", w.Address, w.Class, w.Workspace.Name, w.Title)
 		if len(tabs) == 0 {
 			b.WriteString("  (tabs unknown: only the shown tab is known, from the title)\n")
 		}
@@ -76,31 +76,41 @@ func tabList(d desktop.Desktop) (string, error) {
 }
 
 // switchTab shows tab n of a browser window and focuses the window. It
-// sends the browser's own tab keys to that window only: alt+N in Firefox,
-// ctrl+N in other browsers, then ctrl+Page_Down past tab 8.
-func switchTab(d desktop.Desktop, addr string, n int) error {
+// sends the browser's own tab keys to that window only: ctrl+l first, as a
+// page such as Teams takes alt+N for itself, then alt+N in Firefox or
+// ctrl+N in other browsers, then ctrl+Page_Down past tab 8. It reports
+// whether the window title changed.
+func switchTab(d desktop.Desktop, addr string, n int) (bool, error) {
 	w, err := findWindow(d, addr)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !isBrowser(w.Class) {
-		return fmt.Errorf("%s is not a browser window", w.Class)
+		return false, fmt.Errorf("%s is not a browser window", w.Class)
 	}
 	if n < 1 {
-		return errors.New("tabs start at 1")
+		return false, errors.New("tabs start at 1")
 	}
 	mod := "ctrl"
 	if isFirefox(w.Class) {
 		mod = "alt"
 	}
-	keys := []string{fmt.Sprintf("%s+%d", mod, min(n, 8))}
+	keys := []string{"ctrl+l", fmt.Sprintf("%s+%d", mod, min(n, 8))}
 	for range n - 8 {
 		keys = append(keys, "ctrl+Page_Down")
 	}
 	if err := d.Key(w.Address, keys); err != nil {
-		return err
+		return false, err
 	}
-	return d.Focus(w.Address)
+	if err := d.Focus(w.Address); err != nil {
+		return false, err
+	}
+	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if now, err := findWindow(d, w.Address); err == nil && now.Title != w.Title {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func isFirefox(class string) bool {
