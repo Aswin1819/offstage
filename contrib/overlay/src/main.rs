@@ -734,6 +734,13 @@ fn frame(s: &mut State, now: Instant) {
         }
     };
     s.bubble_side = side;
+    // the bubble had to go far from the idle cursor: the cursor follows it,
+    // so that the words still come from the agent
+    let idle = s.moved.map_or(true, |t| now.saturating_duration_since(t).as_secs_f64() > look().glide + 1.5);
+    let near = ((target.0 - 26.0).max(24.0), (target.1 - 20.0).max(24.0)); // on the screen
+    if s.shown && idle && !s.bubble.is_empty() && (near.0 - at.0).hypot(near.1 - at.1) > 260.0 {
+        (s.from, s.to, s.moved) = (s.pos, near, Some(now));
+    }
     let Some(b) = s.bubble_at else {
         s.bubble_at = Some(target);
         return;
