@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -71,6 +72,7 @@ func remember(o Options, args map[string]any) ([]block, bool) {
 	if add, _ := args["add"].(string); strings.TrimSpace(add) != "" {
 		t, _ := args["topic"].(string)
 		t = section(t)
+		add = strings.TrimSpace(datedFact.ReplaceAllString(add, "")) // the date is added here
 		facts[t] = append(facts[t], fmt.Sprintf("- %s (%s)", strings.Join(strings.Fields(add), " "), time.Now().Format("2006-01-02")))
 	}
 	text := func() string {
@@ -103,6 +105,9 @@ func remember(o Options, args map[string]any) ([]block, bool) {
 	}
 	return []block{{"type": "text", "text": fmt.Sprintf("Kept. %d facts, %d dropped.", n, dropped)}}, false
 }
+
+// datedFact matches a date that the model put at the end of a fact.
+var datedFact = regexp.MustCompile(`\s*\(\d{4}-\d{2}-\d{2}\)\s*$`)
 
 // section returns the topic that a name or heading means; Setup when none.
 func section(name string) string {
