@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ type toolIn struct {
 	Source string `json:"source,omitempty"`
 	Steps  string `json:"steps,omitempty"`
 	Ack    string `json:"ack,omitempty"`
+	Window string `json:"window,omitempty"`
 }
 
 // fakeTools serves the agent's tools. steps is blocked by the guard until it
@@ -226,5 +228,37 @@ func TestRetryNote(t *testing.T) {
 	}
 	if !strings.Contains(retryNote(1), "try 1 of 2") || !strings.Contains(retryNote(3), "Stop trying") {
 		t.Fatal(retryNote(1), retryNote(3))
+	}
+}
+
+// A window that the tree cannot tell from its app's other windows still
+// reads with OCR.
+func TestLookFallsBackToOCR(t *testing.T) {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "fake"}, nil)
+	var sources []string
+	mcp.AddTool(srv, &mcp.Tool{Name: "snapshot"}, func(_ context.Context, _ *mcp.CallToolRequest, in toolIn) (*mcp.CallToolResult, any, error) {
+		sources = append(sources, in.Source)
+		if in.Source != "ocr" {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: `unsupported_input: no AT-SPI window of pid 1 has the title "Feed" (several windows of this app; use source ocr)`}}}, nil, nil
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `[o1] text "Feed" (10,10)`}}}, nil, nil
+	})
+	ct, st := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "c"}, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	seen := ""
+	view, err := look(context.Background(), cs, Options{Screen: "desktop", Window: "0x1", seen: &seen})
+	if err != nil || !strings.Contains(view, "Feed") || seen != view {
+		t.Fatalf("view %q seen %q err %v sources %v", view, seen, err, sources)
+	}
+	res, bad := call(context.Background(), cs, Options{Screen: "desktop", Window: "0x1", Log: io.Discard, seen: &seen}, "snapshot", nil)
+	if bad || !strings.Contains(fmt.Sprint(res), "Feed") {
+		t.Fatalf("call snapshot: %v %v", res, bad)
 	}
 }

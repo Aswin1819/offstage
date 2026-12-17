@@ -407,6 +407,12 @@ func lookAt(ctx context.Context, cs Session, o Options, source string) (string, 
 		return "", err
 	}
 	text := resultText(res)
+	if res.IsError && source != "ocr" && treeless(text) {
+		if text, err = lookAt(ctx, cs, o, "ocr"); err == nil && o.seen != nil && source == "mixed" {
+			*o.seen = text
+		}
+		return text, err
+	}
 	if res.IsError {
 		return "", fmt.Errorf("snapshot: %s", text)
 	}
@@ -698,6 +704,10 @@ func call(ctx context.Context, cs Session, o Options, name string, args map[stri
 		args["ack"] = "allowed by the human at the terminal"
 		res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	}
+	if err == nil && res.IsError && args["source"] != nil && args["source"] != "ocr" && treeless(resultText(res)) {
+		args["source"] = "ocr"
+		res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	}
 	if err != nil {
 		return []block{{"type": "text", "text": err.Error()}}, true
 	}
@@ -954,3 +964,8 @@ func retryNote(fails int) string {
 	}
 	return fmt.Sprintf("That failed (try %d of 2). Read the screen, then try a different way, not the same call again.", fails)
 }
+
+// treeless reports whether a tool failed because the accessibility tree
+// cannot tell the window apart, such as one of several Chrome windows:
+// OCR still reads it.
+func treeless(text string) bool { return strings.Contains(text, "use source ocr") }
