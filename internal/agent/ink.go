@@ -26,7 +26,7 @@ var annotateTool = block{
 					"properties": block{
 						"text":   block{"type": "string", "description": "the words to mark, as they are on the screen"},
 						"nth":    block{"type": "integer", "description": "with text: which match, when the words are on the screen more than once; 1 is the first in reading order"},
-						"style":  block{"type": "string", "enum": []string{"highlight", "underline", "box", "circle"}, "description": "with text; default highlight"},
+						"style":  block{"type": "string", "enum": []string{"highlight", "underline", "box", "circle", "arrow"}, "description": "with text; default highlight; arrow points at the words"},
 						"shape":  block{"type": "string", "enum": []string{"arrow", "line", "path", "circle", "box", "label"}, "description": "without text: arrow to one point, or from the first point to the second; line and path through the points; circle and box around one point or two corners; label puts the label at the point"},
 						"points": block{"type": "array", "items": block{"type": "array", "items": block{"type": "number"}}, "description": "screen points [[x, y], ...] for shape"},
 						"label":  block{"type": "string", "description": "a few words, optional"},
@@ -88,7 +88,7 @@ func annotate(ctx context.Context, o Options, args map[string]any) ([]block, boo
 	if len(ink) > 0 {
 		o.Overlay.Ink(ink)
 	}
-	return []block{{"type": "text", "text": strings.Join(append(notes, "The marks are on the screen."), "\n")}}, len(ink) == 0 && len(marks) > 0
+	return []block{{"type": "text", "text": strings.Join(append(notes, "The marks are on the screen. Do not list them in your answer: say in one short sentence what they show."), "\n")}}, len(ink) == 0 && len(marks) > 0
 }
 
 // word is one word that OCR read on the screen, in global logical pixels.

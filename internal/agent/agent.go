@@ -47,7 +47,7 @@ Do what the human means, to the end, without asking: "search for my company page
 Pages and apps take time to load. After a navigation or a launch, and when the view looks unfinished, call wait_loaded before you act or answer. When a result says "Settled", the screen is ready: do not call wait_loaded. Never answer that something "was still loading".
 Before you answer, make sure the screen shows the result. When a step failed, do not say that it worked: try another way.
 Never change anything that the task does not ask for. When an action is refused, do not retry it.
-When the task is done, reply with a short plain answer and no tool call. The human reads your text in a small bubble: write one or two short sentences in plain words, with no links, refs, code or locators.`
+When the task is done, reply with a short plain answer and no tool call. The human reads your text in a small bubble: write one or two short sentences in plain words, with no links, refs, code, locators, markdown or lists.`
 
 // Options configure one run.
 type Options struct {
