@@ -45,6 +45,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use serde_json::Value;
 use voice::{Effect, Voice};
 
+mod ink;
 mod voice;
 
 const WHITE: (f64, f64, f64) = (1.0, 1.0, 1.0);
@@ -56,8 +57,6 @@ const PILL: (f64, f64) = (84.0, 30.0);
 const IDLE: Duration = Duration::from_secs(120);
 const BOX: (f64, f64) = (560.0, 48.0);
 const BOX_BOTTOM: f64 = 200.0;
-/// A mark stays on the screen this long.
-const MARK: f64 = 6.0;
 const TRAIL: f64 = 0.8;
 const RING: f64 = 1.0;
 const POP: f64 = 0.45; // the agent and the bubble pop in
@@ -137,7 +136,8 @@ struct State {
     trail: Vec<(f64, f64, Instant)>,
     rings: Vec<(f64, f64, Instant, bool)>, // bool: its sparks burst already
     sparks: Vec<Spark>,
-    marks: Vec<(f64, f64, bool, String, Instant)>, // x, y, arrow (else circle), label, shown at
+    ink: Vec<ink::Ink>,             // what the agent drew over the screen
+    ink_closing: Option<Instant>,   // the agent cleared the ink then: it fades out
     seed: u64,
     bubble_at: Option<(f64, f64)>, // the bubble follows the cursor softly
     shown_at: Option<Instant>,
@@ -286,7 +286,7 @@ impl State {
     }
     /// animating is true while anything on the overlay moves or shows.
     fn animating(&self, now: Instant) -> bool {
-        self.visible(now) > 0.0 || self.voice.auto || !self.rings.is_empty() || !self.sparks.is_empty() || !self.trail.is_empty() || !self.marks.is_empty() || self.ask.is_some()
+        self.visible(now) > 0.0 || self.voice.auto || !self.rings.is_empty() || !self.sparks.is_empty() || !self.trail.is_empty() || !self.ink.is_empty() || self.ask.is_some()
             || self.panel_closing.is_some() || since(self.panel_at, now) < 0.4
     }
     fn send(&mut self, client: usize, line: &str) {
@@ -580,9 +580,19 @@ fn build(app: &gtk4::Application) {
                         let at = s.moved.map_or(Instant::now(), |t| t + Duration::from_secs_f64(look().glide)).max(Instant::now());
                         s.rings.push((x, y, at, false));
                     }
-                    if let Some((x, y)) = point(&m["mark"]["at"]) {
-                        let label = m["mark"]["label"].as_str().unwrap_or("").chars().take(60).collect();
-                        s.marks.push((x, y, m["mark"]["shape"] == "arrow", label, Instant::now()));
+                    match m.get("ink") {
+                        Some(Value::Array(list)) => {
+                            if s.ink_closing.take().is_some() {
+                                s.ink.clear();
+                            }
+                            let now = Instant::now();
+                            let start = s.ink.last().map_or(now, |i| (i.at + Duration::from_secs_f64(ink::STAGGER)).max(now));
+                            s.ink.extend(ink::Ink::parse(list, o, start));
+                        }
+                        Some(Value::Null) if !s.ink.is_empty() => {
+                            s.ink_closing.get_or_insert(Instant::now());
+                        }
+                        _ => {}
                     }
                     if let Some(t) = m["say"].as_str() {
                         say(&mut s, t);
@@ -707,7 +717,10 @@ fn frame(s: &mut State, now: Instant) {
         p.vy = p.vy * drag - 18.0 * dt;
     }
     s.sparks.retain(|p| now.duration_since(p.born).as_secs_f64() < p.life);
-    s.marks.retain(|m| now.duration_since(m.4).as_secs_f64() < MARK);
+    s.ink.retain(|i| now.saturating_duration_since(i.at).as_secs_f64() < ink::LIFE);
+    if since(s.ink_closing, now) >= ink::OUT {
+        (s.ink, s.ink_closing) = (vec![], None);
+    }
     if s.panel_closing.is_some() && since(s.panel_closing, now) >= PANEL_OUT {
         (s.panel, s.panel_closing, s.blank) = (None, None, false);
     }
@@ -723,7 +736,7 @@ fn frame(s: &mut State, now: Instant) {
     let key = format!(
         "{:.0} {:.0} {:.0} {:.0} {} {:?} {:?} {} {}",
         at.0, at.1, (s.bubble_wh.0 / 8.0).round(), (s.bubble_wh.1 / 8.0).round(), s.avoid_gen,
-        s.panel().map(|p| p.0), s.panel_closing.is_some(), s.ask.is_some(), s.marks.len()
+        s.panel().map(|p| p.0), s.panel_closing.is_some(), s.ask.is_some(), s.ink.len()
     );
     let (target, side) = match &s.spot {
         Some((k, v)) if *k == key => *v,
@@ -796,9 +809,7 @@ fn covers(s: &State, r: (f64, f64, f64, f64)) -> f64 {
     if s.ask.is_some() {
         keep_out.push(s.card());
     }
-    for m in &s.marks {
-        keep_out.push((m.0 - 44.0, m.1 - 44.0, 88.0, 116.0)); // the circle and its label
-    }
+    keep_out.extend(s.ink.iter().map(ink::Ink::keep_out));
     let pad = |b: (f64, f64, f64, f64)| (b.0 - 8.0, b.1 - 8.0, b.2 + 16.0, b.3 + 16.0);
     keep_out.iter().map(|&b| 6.0 * overlap(r, pad(b))).sum::<f64>() + 5.0 * s.avoid.iter().map(|&b| overlap(r, pad(b))).sum::<f64>() // a few covered words cost more than a long move
 }
@@ -1122,8 +1133,8 @@ fn draw(cr: &Context, s: &State) {
             glow(cr, x, y, 30.0, WHITE, 0.55 * flash);
         }
     }
-    for m in &s.marks {
-        draw_mark(cr, m, now, t);
+    for i in &s.ink {
+        i.draw(cr, now, s.ink_closing);
     }
     draw_levels(cr, s, t);
     if vis > 0.0 || s.resting() {
@@ -1332,57 +1343,6 @@ fn draw_levels(cr: &Context, s: &State, t: f64) {
         rgba(cr, c, 0.55 + 0.45 * *l as f64);
         rounded(cr, x, mid - h / 2.0, step * 0.55, h, step * 0.27);
         let _ = cr.fill();
-    }
-}
-
-/// draw_mark draws a circle or an arrow at a point, with its label. It
-/// grows in, pulses and fades out.
-fn draw_mark(cr: &Context, (x, y, arrow, label, at): &(f64, f64, bool, String, Instant), now: Instant, t: f64) {
-    let (x, y) = (*x, *y);
-    let age = now.duration_since(*at).as_secs_f64();
-    let a = (age / 0.3).min(1.0).min((MARK - age) / 0.6).max(0.0);
-    let grow = back((age / 0.4).min(1.0));
-    let pulse = 1.0 + 0.06 * (t * 5.0).sin();
-    let col = mix(0.5 + 0.5 * (t * 1.5).sin());
-    cr.set_line_width(4.0);
-    let (lx, ly) = if *arrow {
-        // the arrow comes in from the lower right and stops short of the point
-        let (fx, fy) = (x + 110.0, y + 80.0);
-        let (tx, ty) = (x + (fx - x) * (1.0 - grow) + 10.0, y + (fy - y) * (1.0 - grow) + 8.0);
-        glow(cr, tx, ty, 26.0, col, 0.5 * a);
-        rgba(cr, col, a);
-        cr.move_to(fx, fy);
-        cr.line_to(tx, ty);
-        let _ = cr.stroke();
-        let ang = (fy - ty).atan2(fx - tx);
-        cr.move_to(tx, ty);
-        for d in [-0.45, 0.45] {
-            cr.line_to(tx + 18.0 * (ang + d).cos(), ty + 18.0 * (ang + d).sin());
-            cr.move_to(tx, ty);
-        }
-        let _ = cr.stroke();
-        (fx + 6.0, fy + 10.0)
-    } else {
-        let r = 34.0 * grow * pulse;
-        glow(cr, x, y, r + 18.0, col, 0.35 * a);
-        rgba(cr, col, a);
-        cr.arc(x, y, r.max(0.1), 0.0, 2.0 * PI);
-        let _ = cr.stroke();
-        (x - 20.0, y + r + 14.0)
-    };
-    if !label.is_empty() {
-        cr.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
-        cr.set_font_size(14.0);
-        let w = advance(cr, label) + 20.0;
-        rgba(cr, DARK, 0.92 * a);
-        rounded(cr, lx, ly, w, 28.0, 9.0);
-        let _ = cr.fill_preserve();
-        rgba(cr, col, a);
-        cr.set_line_width(1.5);
-        let _ = cr.stroke();
-        rgba(cr, WHITE, a);
-        cr.move_to(lx + 10.0, ly + 19.0);
-        let _ = cr.show_text(label);
     }
 }
 
