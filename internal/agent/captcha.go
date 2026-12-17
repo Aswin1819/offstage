@@ -13,7 +13,7 @@ import (
 var captchaName = regexp.MustCompile(`(?i)"(i'?m not a robot|i am not a robot|recaptcha|verify you are human[^"]*|verify you're human[^"]*|[^"]*(hcaptcha|cloudflare) security challenge[^"]*|recaptcha challenge[^"]*|press (and|&) hold[^"]*)"`)
 
 // noScreen names the tools whose result is not the screen.
-var noScreen = map[string]bool{"web": true, "shell": true, "schedule": true, "remember": true, "recall": true, "watch_for": true, "t3": true, "inbox": true,
+var noScreen = map[string]bool{"web": true, "shell": true, "schedule": true, "remember": true, "recall": true, "watch_for": true, "t3": true, "inbox": true, "system": true,
 	"confirm": true, "show": true, "clipboard": true, "forget": true}
 
 // captchaWait is the longest time the agent waits for the human to clear a check.

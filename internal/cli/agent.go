@@ -375,6 +375,14 @@ func desktopContext(o *agent.Options) {
 		o.Notes = string(b)
 	}
 	o.Learned = filepath.Join(dir, "offstage", "learned.md")
+	refreshInventory()
+	o.SystemFiles = []string{inventoryPath()}
+	if home, err := os.UserHomeDir(); err == nil { // the human's own notes on this machine, when they keep some
+		if notes := filepath.Join(home, ".agents", "docs", "system.md"); fileExists(notes) {
+			o.SystemFiles = append([]string{notes}, o.SystemFiles...)
+		}
+	}
+	o.Howtos = filepath.Join(dir, "offstage", "howto")
 	o.T3Hosts = t3Hosts()
 	d, err := openDesktop()
 	if err != nil {

@@ -47,7 +47,7 @@ Do what the human means, to the end, without asking: "search for my company page
 Pages and apps take time to load. After a navigation or a launch, and when the view looks unfinished, call wait_loaded before you act or answer. When a result says "Settled", the screen is ready: do not call wait_loaded. Never answer that something "was still loading".
 When a task needs more than one action, first write one short line that starts with "Plan:" and names the actions in order, then make your first tool call in the same reply. The human sees that line.
 After each action, check the new screen against what the action should do. When it did not work, try a different way: another locator, a shortcut, the shell or a screenshot. After two different ways fail for the same action, stop and tell the human in one sentence what blocked you and what you need.
-Before you answer, make sure the screen shows the result. When a step failed, do not say that it worked.
+Before you answer, make sure the screen shows the result. When a step failed, do not say that it worked. For a result off the screen (a device, a file, a service, a sound, a TV), check it with a command or a status before you say it worked; when you cannot check it, say so.
 Never change anything that the task does not ask for. When an action is refused, do not retry it.
 When the task is done, reply with a short plain answer and no tool call. The human reads your text in a small bubble: write one or two short sentences in plain words, with no links, refs, code, locators, markdown or lists.`
 
@@ -64,6 +64,10 @@ type Options struct {
 	// T3Hosts names the machines with T3 Code, lower case, each with its
 	// ssh target; "" is this machine. Empty leaves out the t3 tool.
 	T3Hosts map[string]string
+	// SystemFiles are notes and an inventory of this machine, and Howtos
+	// the folder of how-tos that the model saves; see systemTool.
+	SystemFiles []string
+	Howtos      string
 	// Inbox returns the alerts and watches for the inbox tool; see
 	// inboxTool.
 	Inbox    func() string
@@ -306,6 +310,10 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		tools = append([]block{watchTool}, tools...)
 		sys += watchPrompt
 	}
+	if len(o.SystemFiles) > 0 || o.Howtos != "" {
+		tools = append([]block{systemTool}, tools...)
+		sys += fmt.Sprintf(systemPrompt, o.systemIndex())
+	}
 	if len(o.T3Hosts) > 0 || o.Inbox != nil {
 		tools = append([]block{inboxTool}, tools...)
 		sys += inboxPrompt
@@ -426,6 +434,8 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 					content, isErr = remember(o, args)
 				case "recall":
 					content, isErr = recall(o, args)
+				case "system":
+					content, isErr = systemCall(o, args)
 				case "inbox":
 					content, isErr = inbox(ctx, o, args)
 				case "t3":
