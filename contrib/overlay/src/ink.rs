@@ -58,7 +58,9 @@ impl Ink {
             "underline" => self.boxes.iter().map(|&(x, y, w, h)| vec![(x, y + h + 2.0), (x + w, y + h + 2.0)]).collect(),
             "box" if !self.boxes.is_empty() => self.boxes.iter().map(|&(x, y, w, h)| rect((x - 5.0, y - 3.0, w + 10.0, h + 6.0))).collect(),
             "circle" if !self.boxes.is_empty() => {
-                let (x, y, w, h) = self.bounds();
+                let (x0, y0) = self.boxes.iter().fold((f64::MAX, f64::MAX), |a, b| (a.0.min(b.0), a.1.min(b.1)));
+                let (x1, y1) = self.boxes.iter().fold((f64::MIN, f64::MIN), |a, b| (a.0.max(b.0 + b.2), a.1.max(b.1 + b.3)));
+                let (x, y, w, h) = (x0, y0, x1 - x0, y1 - y0);
                 vec![ring(x + w / 2.0, y + h / 2.0, w / 2.0 + 16.0, h / 2.0 + 12.0)]
             }
             "circle" if p.len() == 1 => vec![ring(p[0].0, p[0].1, 34.0, 34.0)],
@@ -261,5 +263,8 @@ mod tests {
         assert_eq!(ink[0].boxes, vec![(10.0, 20.0, 50.0, 20.0)]);
         assert_eq!(ink[0].strokes(), vec![vec![(10.0, 42.0), (60.0, 42.0)]]);
         assert!(ink[1].at > now && ink[1].points[0] == (-95.0, -194.0));
+        let v: Value = serde_json::from_str(r#"[{"kind":"circle","boxes":[[0,0,40,20]]}]"#).unwrap();
+        let b = Ink::parse(v.as_array().unwrap(), (0.0, 0.0), now)[0].bounds(); // the ring is sampled
+        assert!((b.0 + 16.0).abs() < 0.1 && (b.2 - 72.0).abs() < 0.1 && (b.3 - 44.0).abs() < 0.1, "{b:?}");
     }
 }
