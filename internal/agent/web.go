@@ -121,18 +121,12 @@ func schedule(ctx context.Context, o Options, args map[string]any) ([]block, boo
 	what := command
 	exe, _ := os.Executable()
 	if task != "" {
-		what = shellQuote(exe) + " agent -screen desktop -overlay " + shellQuote(task)
+		what = shellQuote(exe) + " agent -queue " + shellQuote(task)
 	}
 	if o.Ask == nil || !o.Ask(fmt.Sprintf("Schedule %q at %s: %s", name, when, firstLine(command+task))) {
 		return out("The human said no.", true)
 	}
-	var env strings.Builder
-	for _, k := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"} {
-		if v := os.Getenv(k); v != "" && task != "" {
-			fmt.Fprintf(&env, "Environment=%s=%s\n", k, v)
-		}
-	}
-	service := fmt.Sprintf("[Unit]\nDescription=desktop agent job %s\n[Service]\nType=oneshot\n%sExecStart=/bin/bash -lc %s\n", name, env.String(), systemdQuote(what))
+	service := fmt.Sprintf("[Unit]\nDescription=desktop agent job %s\n[Service]\nType=oneshot\nExecStart=/bin/bash -lc %s\n", name, systemdQuote(what))
 	timer := fmt.Sprintf("[Unit]\nDescription=desktop agent job %s\n[Timer]\nOnCalendar=%s\nPersistent=true\n[Install]\nWantedBy=timers.target\n", name, when)
 	if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
 		return out(err.Error(), true)

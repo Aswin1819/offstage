@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,11 +34,15 @@ func runAgent(e *Env) int {
 	window := fs.String("window", "", "with -screen desktop: the one window to work on, by address or app class")
 	showOverlay := fs.Bool("overlay", false, "show the agent's cursor, words and approval card on the human's screen (needs offstage-overlay and -screen desktop)")
 	serve := fs.Bool("serve", false, "stay running and take the tasks that the human speaks or types into the overlay; each works on the window that had focus (implies -screen desktop -overlay)")
+	queue := fs.Bool("queue", false, "give the task to the agent that runs with -serve, as timed jobs do; with a locked screen it waits")
 	memPath := fs.String("context", "", "file that keeps earlier tasks for follow-ups; the model prunes it (default with -serve: "+agent.DefaultMemoryPath()+")")
 	if err := e.parse(fs); err != nil {
 		return ExitUsage
 	}
 	task := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if *queue {
+		return queueTask(e, task)
+	}
 	if *serve && *memPath == "" {
 		*memPath = agent.DefaultMemoryPath()
 	}
@@ -147,6 +153,7 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 	} else if off {
 		fmt.Fprintln(e.Stderr, "turned on desktop accessibility: restart Firefox and Chrome once so that the agent reads their pages")
 	}
+	queued := listenQueue(e)
 	for {
 		ov, err := startOverlay()
 		if err != nil {
@@ -160,6 +167,9 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 			case task := <-ov.Tasks:
 				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: turns,
 					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov)}, timeout, memPath)
+			case task := <-queued: // a job, such as a brief, reads more than one page: give it twice the budget
+				serveTask(e, cs, ov, task, agent.Options{Screen: "desktop", Model: model, MaxTurns: 2 * turns,
+					BaseURL: base, Key: key, Log: e.Stderr, Ask: ov.Countdown, Overlay: ov, More: moreSpeech(e, ov)}, 2*timeout, memPath)
 			case <-ov.Done:
 				break tasks
 			}
@@ -168,6 +178,57 @@ func serveAgent(e *Env, model string, turns int, timeout time.Duration, memPath 
 		fmt.Fprintln(e.Stderr, "the overlay went away: starting it again")
 		time.Sleep(time.Second)
 	}
+}
+
+// queueSock is the socket where the serving agent takes tasks from timed
+// jobs.
+func queueSock() string { return filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "offstage-agent.sock") }
+
+// listenQueue returns the tasks that are sent to queueSock. A task waits
+// while the screen is locked.
+func listenQueue(e *Env) <-chan string {
+	tasks := make(chan string, 8)
+	os.Remove(queueSock())
+	l, err := net.Listen("unix", queueSock())
+	if err != nil {
+		fmt.Fprintln(e.Stderr, "task queue:", err)
+		return tasks
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			b, _ := io.ReadAll(io.LimitReader(c, 64<<10))
+			c.Close()
+			if task := strings.TrimSpace(string(b)); task != "" {
+				go func() {
+					for sessionLocked() {
+						time.Sleep(30 * time.Second)
+					}
+					tasks <- task
+				}()
+			}
+		}
+	}()
+	return tasks
+}
+
+// queueTask sends a task to the serving agent.
+func queueTask(e *Env, task string) int {
+	if strings.TrimSpace(task) == "" {
+		return e.errorf(`usage: offstage agent -queue "task"`)
+	}
+	c, err := net.Dial("unix", queueSock())
+	if err != nil {
+		return e.errorf("no agent runs with -serve: %v", err)
+	}
+	defer c.Close()
+	if _, err := io.WriteString(c, task); err != nil {
+		return e.fail(err)
+	}
+	return ExitOK
 }
 
 // moreSpeech takes the sentences that the human said during a task, so
