@@ -94,14 +94,19 @@ func (m *Memory) Save() error {
 	return os.Rename(tmp, m.Path)
 }
 
-// history returns the messages of all kept tasks, oldest first.
-func (m *Memory) history() []block {
+// history returns the messages of all kept tasks, oldest first. Tasks
+// other than current come compact.
+func (m *Memory) history(current int) []block {
 	if m == nil {
 		return nil
 	}
 	var out []block
 	for _, t := range m.Tasks {
-		out = append(out, t.Messages...)
+		if t.ID == current {
+			out = append(out, t.Messages...)
+		} else {
+			out = append(out, compact(t.Messages)...)
+		}
 	}
 	return out
 }
@@ -225,4 +230,66 @@ func noImages(v any) any {
 		}
 	}
 	return v
+}
+
+// compact shrinks a finished task for the memory: it keeps what the human
+// asked, the tool calls and the answers, and drops the screen views and
+// long tool results. Later tasks need the gist, not old screens, and the
+// memory goes into every model call.
+func compact(msgs []block) []block {
+	raw, _ := json.Marshal(msgs)
+	var out []block
+	if json.Unmarshal(raw, &out) != nil {
+		return msgs
+	}
+	noScreen := func(s string) string {
+		if head, _, cut := strings.Cut(s, "Screen now:\n"); cut {
+			s = strings.TrimRight(head, "\n") + "\n[screen view dropped]"
+		}
+		if before, rest, cut := strings.Cut(s, "Open windows:\n"); cut { // the window list of then
+			for rest != "" && !strings.HasPrefix(rest, "Window:") && !strings.HasPrefix(rest, "Task:") {
+				_, rest, _ = strings.Cut(rest, "\n")
+			}
+			s = before + rest
+		}
+		return s
+	}
+	short := func(s string) string {
+		s = noScreen(s)
+		if len(s) > 400 {
+			s = s[:400] + " [rest dropped]"
+		}
+		return s
+	}
+	for _, m := range out {
+		parts, _ := m["content"].([]any)
+		for _, p := range parts {
+			b, _ := p.(map[string]any)
+			switch {
+			case b["type"] == "text" && m["role"] == "user":
+				b["text"] = noScreen(fmt.Sprint(b["text"]))
+			case b["type"] == "tool_result":
+				text := ""
+				switch c := b["content"].(type) {
+				case string:
+					text = c
+				case []any:
+					for _, x := range c {
+						if xb, _ := x.(map[string]any); xb["type"] == "text" {
+							text += fmt.Sprint(xb["text"]) + "\n"
+						}
+					}
+				}
+				b["content"] = short(strings.TrimSpace(text))
+			}
+		}
+		content := make([]block, 0, len(parts)) // the request code wants []block
+		for _, p := range parts {
+			if b, ok := p.(map[string]any); ok {
+				content = append(content, b)
+			}
+		}
+		m["content"] = content
+	}
+	return out
 }

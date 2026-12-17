@@ -109,3 +109,17 @@ func TestMemoryKeepsNoImages(t *testing.T) {
 		t.Fatalf("image reached the disk:\n%s", raw)
 	}
 }
+
+func TestCompactDropsOldScreens(t *testing.T) {
+	msgs := []block{
+		{"role": "user", "content": []block{{"type": "text", "text": "[task 1] Memory: empty.\nOpen windows:\n" + strings.Repeat("ws 1 firefox: some page\n", 40) + "Task: open mail\n\nScreen now:\n" + strings.Repeat("[e1] link x (1,1)\n", 500)}}},
+		{"role": "assistant", "content": []block{{"type": "tool_use", "id": "t1", "name": "steps", "input": map[string]any{"steps": "click name=Inbox"}}}},
+		{"role": "user", "content": []block{{"type": "tool_result", "tool_use_id": "t1", "content": []block{{"type": "text", "text": "ok: 1 step\nScreen now:\n" + strings.Repeat("[e2] row y (2,2)\n", 500)}}}}},
+		{"role": "assistant", "content": []block{{"type": "text", "text": "Mail is open."}}},
+	}
+	got, _ := json.Marshal(compact(msgs))
+	s := string(got)
+	if len(s) > 1200 || !strings.Contains(s, "Task: open mail") || !strings.Contains(s, "click name=Inbox") || !strings.Contains(s, "ok: 1 step") || !strings.Contains(s, "Mail is open.") || !strings.Contains(s, `"tool_use_id":"t1"`) {
+		t.Fatalf("%d bytes: %s", len(s), s)
+	}
+}

@@ -238,7 +238,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 			if err != nil {
 				msgs = closeTask(msgs, err.Error())
 			}
-			mem.set(id, msgs)
+			mem.set(id, compact(msgs))
 			if err := mem.Save(); err != nil {
 				fmt.Fprintln(o.Log, "memory:", err)
 			}
@@ -265,7 +265,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		all := msgs
 		if mem != nil {
 			mem.set(id, msgs)
-			all = mem.history()
+			all = mem.history(id)
 		}
 		resp, err := post(ctx, o, model, extra, sys, tools, all)
 		if err != nil {
@@ -273,6 +273,7 @@ func Run(ctx context.Context, cs Session, task string, o Options) (_ string, st 
 		}
 		st.InputTokens += resp.Usage.InputTokens + resp.Usage.CacheRead + resp.Usage.CacheCreation
 		st.OutputTokens += resp.Usage.OutputTokens
+		fmt.Fprintf(o.Log, "  tokens: new=%d cache_read=%d cache_write=%d out=%d\n", resp.Usage.InputTokens, resp.Usage.CacheRead, resp.Usage.CacheCreation, resp.Usage.OutputTokens)
 		msgs = append(msgs, block{"role": "assistant", "content": resp.Content})
 		var answer []string
 		var results []block
