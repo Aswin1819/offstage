@@ -6,6 +6,34 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.7 (2026-12-19)
+
+- Bare v0.1.43 rolls out with this build (Linux and Windows). It brings
+  these Bare fixes since v0.1.42:
+  - OFS-112: the first `browser_act` with no earlier snapshot now returns
+    the short page card, not the full outline. Retest: open a large page
+    and click a button with no `browser_snapshot` first.
+  - OFS-113: the text typed in a page field no longer paints on top of a
+    fixed modal. Retest: type in a field, open a modal over it, take a
+    screenshot.
+  - OFS-114: a padded `text-overflow: ellipsis` label that fits is no
+    longer cut with "…" in a screenshot. Retest: screenshot a page with
+    truncated badges or labels.
+  - OFS-96: `browser_open` takes `vitals: true`. The page then gets
+    `layout-shift` and `largest-contentful-paint` entries, so CLS and LCP
+    can be measured. Retest: measure CLS on a page that moves content.
+  - OFS-82: while a deferred or module script downloads, timers, promise
+    jobs and fetch replies keep running. An `await` in `browser_eval` no
+    longer stays pending. Retest: open the Vite React app from the report.
+  - OFS-67: Cloudflare Turnstile now returns a token with the test site
+    key. A real site key is not tested. Retest: complete a Turnstile form.
+  - OFS-18: a navigation ends shortly after the load event. Requests the
+    page starts after load no longer hold it. Navigation is faster, most
+    of all on Windows. Retest: time a tour of heavy pages.
+  - Also: `toFixed` rounds a tie up as in Chrome, a new tab shows its
+    address in `browser_sessions` at once, and a not-ready note names a
+    document that has not arrived yet.
+
 ## v0.11.5-beta.6 (2026-12-18)
 
 - Bare v0.1.42 rolls out with this build (Linux and Windows). It brings
