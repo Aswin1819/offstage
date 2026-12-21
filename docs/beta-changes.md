@@ -6,6 +6,22 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.8 (2026-12-21)
+
+- Bare v0.1.44 rolls out with this build (Linux and Windows). It brings
+  these Bare changes since v0.1.43:
+  - OFS-115: CSS rules nested in a style rule now apply. Tailwind v4
+    responsive variants such as `lg:hidden` now hide the element at desktop
+    widths. Nested `&:hover` rules are still not applied. Retest: open a
+    Tailwind v4 page at 1440 px and check that mobile-only overlays are
+    hidden.
+  - OFS-116: when a tool call panics, the error now names the file and
+    line of the panic. Retest: if a call fails with "the call panicked",
+    report it again with the new error text.
+  - Long-idle pages give back more memory: idle heaps are compacted more
+    often. Retest: leave a heavy app open in Bare for a few minutes and
+    report memory growth.
+
 ## v0.11.5-beta.7 (2026-12-19)
 
 - Bare v0.1.43 rolls out with this build (Linux and Windows). It brings
