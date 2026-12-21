@@ -6,6 +6,22 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.9 (2026-12-22)
+
+- Bare v0.1.46 rolls out with this build (Linux and Windows). It brings
+  these Bare changes since v0.1.44:
+  - OFS-118: CSS `box-shadow` now parses and paints, inset and outer.
+    `CSS.supports` and `getComputedStyle` report it. Retest: take a
+    screenshot of inputs or cards styled with box-shadow borders and check
+    that the borders show.
+  - OFS-117: WebCrypto now imports RSA-OAEP public keys from JWK, encrypts
+    with RSA-OAEP and supports `wrapKey`. Sign-in pages that encrypt the
+    password in the page, such as AWS IAM Identity Center, now work.
+    Retest: sign in to such a page in Bare.
+  - Heavy apps use less memory: scope data is packed, equal strings are
+    shared, and the Linux builds use jemalloc. Retest: leave a heavy app
+    open for a few minutes and report memory growth.
+
 ## v0.11.5-beta.8 (2026-12-21)
 
 - Bare v0.1.44 rolls out with this build (Linux and Windows). It brings
