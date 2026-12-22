@@ -6,6 +6,33 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.11 (2026-12-23)
+
+- Windows: the beta guide now explains the message `SessionEnd hook
+  [...offstage-hook session-end] failed: Hook cancelled` after a short
+  `claude -p` run (OFS-128). Claude Code stops a session-end hook after
+  about 1.5 seconds, and a cold Git Bash start can pass that limit. The
+  message is harmless. Set `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` to a
+  higher value to remove it. Retest: run a short `claude -p` and, if the
+  message shows, set the override and run it again.
+- Bare v0.1.48 rolls out with this build (Linux and Windows). It brings
+  these Bare changes since v0.1.47:
+  - OFS-120: a page with no doctype (quirks mode) no longer centers table
+    cell text inside `<center>`. Hacker News titles are left-aligned again.
+    Retest: open news.ycombinator.com and check the story titles.
+  - OFS-123: a file input now draws its "Choose File" button and the chosen
+    file name, or "No file chosen". Retest: take a screenshot of a page with
+    `<input type=file>`.
+  - OFS-127: screenshots now apply SVG `opacity`, `fill-opacity` and
+    `stroke-opacity`. Two-tone icons keep their light tone. Retest: take a
+    screenshot of an inline SVG icon that uses opacity.
+  - OFS-125 (Linux, `bare --window`): Ctrl+L then Ctrl+V now replaces the
+    URL in the address bar instead of appending to it. Ctrl+A selects it.
+  - The `bare --window` browser also gets an error page for a failed load,
+    history, bookmarks, session restore and a file dialog for file inputs
+    (Linux). The page engine adds `CDATASection`, `ProcessingInstruction`
+    and a first `MediaSource`.
+
 ## v0.11.5-beta.10 (2026-12-22)
 
 - Bare v0.1.47 rolls out with this build (Linux and Windows). It brings
