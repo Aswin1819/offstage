@@ -23,6 +23,13 @@ Code runs them in PowerShell, where they fail. The session goes on, but screens
 then close only when the MCP server stops. Install Git for Windows to avoid
 this.
 
+Claude Code gives the session-end hook about 1.5 seconds. A slow Git Bash
+start can pass that limit, for example on the first run after boot. Claude Code
+then prints `SessionEnd hook [...offstage-hook session-end] failed: Hook
+cancelled`. This message is harmless. No data is lost. Open screens close when
+the MCP server stops. To give the hook more time, set
+`CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`, for example to `5000`.
+
 ## Install (beta build)
 
 The Windows installer starts new installs on the beta channel. Use
