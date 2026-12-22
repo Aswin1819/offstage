@@ -6,6 +6,16 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.10 (2026-12-22)
+
+- Bare v0.1.47 rolls out with this build (Linux and Windows). It brings
+  this Bare change since v0.1.46:
+  - OFS-119: a tab that a page opens with `window.open` now shares live
+    `localStorage`, cookies, IndexedDB and caches with its opener
+    (`sessionStorage` stays per tab). A write in one tab fires a `storage`
+    event in the other tabs. Retest: open a second tab from a page, write or
+    clear `localStorage` in one tab, and check that the other tab sees it.
+
 ## v0.11.5-beta.9 (2026-12-22)
 
 - Bare v0.1.46 rolls out with this build (Linux and Windows). It brings
