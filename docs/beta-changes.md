@@ -6,6 +6,38 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.12 (2026-12-24)
+
+- Linux: `destroy` now ends VS Code and other Chromium-based apps that
+  moved out of the screen's process group (OFS-132). Before, VS Code kept
+  running after its screen closed. Retest: launch `code` in a screen,
+  destroy the screen, and check that no `code` process is left.
+- Linux: `steps` `type "text"` without a locator, and `act` `type` or `key`
+  without a ref, now send the input to the focused element. This helps in
+  terminals and editors that show no text field in the snapshot. The
+  `desktop` screen and Windows app screens still need an element.
+  Retest: type into a focused terminal without a locator.
+- Bare v0.1.49 rolls out with this build (Linux and Windows). It brings
+  these Bare changes since v0.1.48:
+  - OFS-130: `import()` started by `browser_eval` now resolves, also for
+    CDN ES modules. Retest: eval an `await import(...)` of a CDN module.
+  - OFS-131: a full localStorage now drops the oldest origin instead of
+    failing every new site. Notion pages no longer show an error page.
+  - OFS-133: pages can subclass IntersectionObserver, MutationObserver and
+    ResizeObserver. The HubSpot signup page no longer throws.
+  - OFS-134: selectors with an unclosed `[` or `(` work as in Chrome, and
+    `form.<name>` gives the named control. The Zoho CRM signup form submits.
+  - OFS-135: `StorageEvent` exists. The ElevenLabs sign-in page loads.
+  - OFS-136: Bare offers zstd like Chrome. amazon.in search no longer
+    answers 503.
+  - OFS-137: a form whose target names an iframe loads its reply in that
+    iframe, not in the whole tab.
+  - OFS-138: `setTimeout` and `setInterval` accept a string handler.
+    ASP.NET dropdowns post back again.
+  - Also: video frames paint, CSS `:has()`, Web Audio and WebAssembly
+    streaming subsets, AnimationEvent and TransitionEvent, a caret in email
+    and number fields, and centred absolute boxes.
+
 ## v0.11.5-beta.11 (2026-12-23)
 
 - Windows: the beta guide now explains the message `SessionEnd hook
