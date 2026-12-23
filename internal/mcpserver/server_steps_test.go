@@ -56,7 +56,7 @@ func newStepEnv(t *testing.T, nodes ...perceive.Node) (stepEnv, *stepsSrc, *[]ac
 	env.act = func(_ context.Context, in actIn) (*mcp.CallToolResult, error) {
 		calls = append(calls, in)
 		n, ok := tb.Lookup(in.Ref)
-		if !ok {
+		if !ok && in.Ref != "" {
 			t.Errorf("act got ref %q, which the table does not know", in.Ref)
 		}
 		if in.Op == "click" && n.Name == "Save" {
@@ -91,7 +91,7 @@ func TestStepsPass(t *testing.T) {
 	var ops []string
 	for _, c := range *calls {
 		ops = append(ops, c.Op)
-		if c.Ref == "" || c.Screen != "s" || c.Verify == nil || *c.Verify {
+		if (c.Ref == "") != (c.Op == "key") || c.Screen != "s" || c.Verify == nil || *c.Verify {
 			t.Errorf("bad call %+v", c)
 		}
 	}
@@ -106,6 +106,24 @@ func TestStepsPass(t *testing.T) {
 	}
 	if c := (*calls)[3]; c.Direction != "down" {
 		t.Errorf("direction = %q", c.Direction)
+	}
+}
+
+// A terminal has no elements: text and keys go to the focus.
+func TestStepsTypeAtFocus(t *testing.T) {
+	env, _, calls := newStepEnv(t)
+	if why := runScript(t, env, "type \"ls 'a b' | wc \\\"x\\\"\"\nkey Return", time.Second); why != "" {
+		t.Fatal(why)
+	}
+	if c := *calls; len(c) != 2 || c[0].Op != "type" || c[0].Ref != "" || c[0].Text != `ls 'a b' | wc "x"` || c[1].Op != "key" {
+		t.Errorf("calls = %+v", c)
+	}
+	env.in.Screen = "desktop"
+	if why := runScript(t, env, `type "ls"`, time.Second); !strings.Contains(why, "needs a locator on the desktop") {
+		t.Errorf("desktop: %q", why)
+	}
+	if len(*calls) != 2 {
+		t.Errorf("the desktop got text without a target")
 	}
 }
 

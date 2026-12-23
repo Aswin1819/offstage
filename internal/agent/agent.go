@@ -37,7 +37,7 @@ var models = map[string]struct {
 }
 
 const system = `You operate Linux apps on one screen through tools. The task message and each steps result hold a TEXT view of the screen: one element per line, with a ref (e* from the accessibility tree, o* from OCR text), a role, a name and the centre coordinates. Plan from the text.
-Prefer steps, and put as much of the task as you can in one steps call: each call is a slow round trip. Steps find elements by locator (name="Save", role=button name~"part"), so a step can target a view that you have not seen yet. A step waits up to 2 s for its element, so chain by name through views that the earlier steps open, for example open name="docs" then open name="2024". Refs (ref=o8) are only for the view you see now. Use open to open a file or folder.
+Prefer steps, and put as much of the task as you can in one steps call: each call is a slow round trip. Steps find elements by locator (name="Save", role=button name~"part"), so a step can target a view that you have not seen yet. A step waits up to 2 s for its element, so chain by name through views that the earlier steps open, for example open name="docs" then open name="2024". Refs (ref=o8) are only for the view you see now. Use open to open a file or folder. In a terminal, an editor or a field that already has the focus, type without a locator: type "ls" and then key Return.
 Call screenshot only when the text is not enough: icons without labels, colours, shapes or layout. Then use click at screen pixels: divide the image pixels of a scaled screenshot by its scale.
 Never click an element only to learn what it does.
 Never change anything that the task does not ask for. When an action is refused, do not retry it.

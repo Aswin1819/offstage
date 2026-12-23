@@ -76,6 +76,10 @@ func (s *uiaSource) Do(ctx context.Context, key string, op ActOp) error {
 		return screen.Errf(screen.CodeUnsupported, "use click, double_click, type or scroll",
 			"%s is not available on a windows-apps screen: it needs the human's keyboard focus or pointer", op.Op)
 	}
+	if key == "" {
+		return screen.Errf(screen.CodeUnsupported, "pass the ref or the locator of the field",
+			"%s without an element is not available on a windows-apps screen", op.Op)
+	}
 	_, err := uiaDo(ctx, strings.TrimPrefix(key, "uia:"), op.Op, op.Text, direction(op))
 	var u *winapps.UnsupportedError
 	if errors.As(err, &u) {

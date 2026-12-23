@@ -39,7 +39,7 @@ const (
 var stepsPoll = 100 * time.Millisecond
 
 func (s *Server) registerSteps(srv *mcp.Server) {
-	tool(s, srv, "steps", `Run native-app steps in one call, by locator instead of ref. One per line: click|double_click|open|hover LOC (open = click then Return), type LOC "text", scroll LOC up|down, key ctrl+s, expect LOC CHECK (retries until timeout_ms). LOC is role=button name="Save" (name~"part" for a substring). A LOC that matches nothing is read again until timeout_ms, so a step can target the view that the step before it opens. Stops at the first failure: a missing or ambiguous LOC fails. The reply starts with "ok (" or "FAILED line N". Set report_path to export a local HTML review.`, s.steps)
+	tool(s, srv, "steps", `Run native-app steps in one call, by locator instead of ref. One per line: click|double_click|open|hover LOC (open = click then Return), type LOC "text" (type "text" alone goes to the focused element: a terminal, an editor), scroll LOC up|down, key ctrl+s, expect LOC CHECK (retries until timeout_ms). LOC is role=button name="Save" (name~"part" for a substring). A LOC that matches nothing is read again until timeout_ms, so a step can target the view that the step before it opens. Stops at the first failure: a missing or ambiguous LOC fails. The reply starts with "ok (" or "FAILED line N". Set report_path to export a local HTML review.`, s.steps)
 }
 
 // step is one parsed line.
@@ -49,6 +49,7 @@ type step struct {
 	verb   string // click, double_click, open, hover, type, scroll, key or expect
 	loc    perceive.ExpectLine
 	text   string
+	focus  bool // type without a locator: the text goes to the focused element
 	dir    string
 	keys   []string
 	expect []perceive.ExpectLine
@@ -87,12 +88,14 @@ func parseStep(raw string) (step, error) {
 	case "type":
 		i := quotedStart(rest)
 		if i < 0 {
-			return st, fmt.Errorf(`type needs LOC "text"`)
+			return st, fmt.Errorf(`type needs LOC "text", or only "text" for the focused element`)
 		}
 		if st.text, err = strconv.Unquote(rest[i:]); err != nil {
-			return st, fmt.Errorf("the text is not a quoted string: %v", err)
+			return st, fmt.Errorf(`the text is not a quoted string (write \\ for a backslash and \" for a quote): %v`, err)
 		}
-		st.loc, err = perceive.ParseLoc(rest[:i])
+		if st.focus = i == 0; !st.focus {
+			st.loc, err = perceive.ParseLoc(rest[:i])
+		}
 	case "scroll":
 		i := strings.LastIndex(rest, " ")
 		if i < 0 || !slices.Contains([]string{"up", "down", "left", "right"}, rest[i+1:]) {
@@ -124,7 +127,7 @@ func quotedStart(s string) int {
 			i++
 		case in && s[i] == '"':
 			in = false
-		case s[i] == '"' && i > 0 && s[i-1] == ' ':
+		case s[i] == '"' && (i == 0 || s[i-1] == ' '):
 			return i
 		case s[i] == '"':
 			in = true
@@ -168,10 +171,19 @@ func (e stepEnv) run(ctx context.Context, steps []step, expectWait time.Duration
 }
 
 // action resolves the one node of the step and acts on it as act does. A
-// key step has no locator: act still needs a ref, so any node serves. A
-// locator that matches nothing is read again until wait ends, so a step can
+// key step, and a type step without a locator, go to the focus, so they need
+// no node: a screen that shows no element (a terminal) takes them too. On
+// the desktop act needs a ref, so any node serves for key. A locator that matches nothing is read again until wait ends, so a step can
 // target a view that the step before it opens.
 func (e stepEnv) action(ctx context.Context, st step, wait time.Duration) (string, string) {
+	if st.focus || st.verb == "key" {
+		if !desktop.IsDesktop(e.in.Screen) {
+			return e.send(ctx, st, "")
+		}
+		if st.focus {
+			return `type needs a locator on the desktop`, "Type needs a locator"
+		}
+	}
 	deadline := time.Now().Add(wait)
 	got, near, err := perceive.Locate(ctx, e.src, e.t, st.loc)
 	for err == nil && len(got) == 0 && st.verb != "key" && time.Now().Before(deadline) && ctx.Err() == nil {
@@ -199,8 +211,13 @@ func (e stepEnv) action(ctx context.Context, st step, wait time.Duration) (strin
 		}
 		return fmt.Sprintf("duplicate: %d elements match (%s); add role= or an exact name=", len(got), strings.Join(names, ", ")), "Multiple elements matched"
 	}
+	return e.send(ctx, st, got[0].Ref)
+}
+
+// send runs the step through act. An empty ref means the focused element.
+func (e stepEnv) send(ctx context.Context, st step, ref string) (string, string) {
 	off := false // the expect lines are the check
-	res, err := e.act(ctx, actIn{Ack: e.in.Ack, Screen: e.in.Screen, Window: e.in.Window, Ref: got[0].Ref, Op: st.verb,
+	res, err := e.act(ctx, actIn{Ack: e.in.Ack, Screen: e.in.Screen, Window: e.in.Window, Ref: ref, Op: st.verb,
 		Text: st.text, Keys: st.keys, Direction: st.dir, Verify: &off})
 	switch {
 	case err != nil:

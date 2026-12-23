@@ -30,7 +30,7 @@ type snapIn struct {
 type actIn struct {
 	Ack             string   `json:"ack,omitempty" jsonschema:"reason for an ack_required block"`
 	Screen          string   `json:"screen,omitempty"`
-	Ref             string   `json:"ref"`
+	Ref             string   `json:"ref,omitempty" jsonschema:"element; key goes to the focused element, and so does type without a ref"`
 	Op              string   `json:"op" jsonschema:"click, double_click, open (click then Return: opens a file or folder), type, key, hover or scroll"`
 	Text            string   `json:"text,omitempty"`
 	Keys            []string `json:"keys,omitempty"`
@@ -227,7 +227,7 @@ func (s *Server) actContext(parent context.Context, in actIn) (*mcp.CallToolResu
 	if err := noWindow(in.Screen, in.Window); err != nil {
 		return nil, err
 	}
-	if in.Ref == "" {
+	if in.Ref == "" && (desktop.IsDesktop(in.Screen) || (in.Op != "key" && in.Op != "type")) {
 		return nil, fmt.Errorf("ref must not be empty: take it from snapshot or find")
 	}
 	if !perceive.ValidOp(in.Op) {

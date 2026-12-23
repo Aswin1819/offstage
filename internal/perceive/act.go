@@ -173,6 +173,8 @@ func act(ctx context.Context, in inputter, src Source, t *Table, op ActOp) (Diff
 			if err = pressAt(ctx, in, n, func() error { return in.click(n.X, n.Y, 1) }); err == nil {
 				err = in.keys([]string{"Return"})
 			}
+		case op.Op == "type" && op.Ref == "": // to the focus
+			err = in.typeText(op.Text)
 		case op.Op == "type":
 			click := func() error { return pressAt(ctx, in, n, func() error { return in.click(n.X, n.Y, 1) }) }
 			// OCR has no focus state: click, then type. Other sources click once
@@ -214,15 +216,17 @@ func direction(op ActOp) string {
 
 // actWith resolves and aims the ref as act does, runs send, waits for the
 // tree to settle, and returns the diff. press tells send to use src.Press.
-// The node is empty for the op "key". When direct is set and answers nil for
+// The node is empty for the op "key" and for a type without a ref: both go
+// to the element that has the focus. When direct is set and answers nil for
 // the node, the op is done: there is no aim and no send, and the diff has
 // Path "atspi". Any other answer goes on with aim and send.
 func actWith(ctx context.Context, src Source, t *Table, op ActOp, direct func(n Node) error, send func(n Node, press bool) error) (Diff, error) {
 	if !ops[op.Op] {
 		return Diff{}, fmt.Errorf("unknown op %q (click, double_click, open, type, key, hover, scroll)", op.Op)
 	}
+	atFocus := op.Op == "key" || (op.Op == "type" && op.Ref == "")
 	old, ok := t.Lookup(op.Ref)
-	if !ok {
+	if !ok && !(atFocus && op.Ref == "") {
 		return Diff{}, screen.Errf(screen.CodeStaleRef, "take a new snapshot", "unknown ref %s", op.Ref)
 	}
 	m := mode(src, ModeInteractive)
@@ -234,7 +238,7 @@ func actWith(ctx context.Context, src Source, t *Table, op ActOp, direct func(n 
 	t.fillRefs(before) // so that the removed lines of the diff carry their refs
 	var n Node
 	press, done := false, false
-	if op.Op != "key" { // key goes to the focus: it never touches the node
+	if !atFocus { // the focus gets the input: the node is not touched
 		if n, err = resolve(old, fresh, before); err != nil {
 			return Diff{}, err
 		}
