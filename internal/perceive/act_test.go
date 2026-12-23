@@ -780,6 +780,19 @@ func TestActUnknownOpReadsNothing(t *testing.T) {
 	}
 }
 
+func TestActTypeAtFocus(t *testing.T) {
+	fastTiming(t)
+	in := &fakeInput{}
+	if _, err := act(context.Background(), in, &fakeSource{name: "ocr", reads: [][]Node{{}}}, NewTable(), ActOp{Op: "type", Text: "ls"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(in.calls) != 1 || in.calls[0] != "type ls" {
+		t.Fatalf("calls %v", in.calls)
+	}
+	_, err := act(context.Background(), in, &fakeSource{name: "ocr", reads: [][]Node{{}}}, NewTable(), ActOp{Op: "click"})
+	stale(t, err)
+}
+
 func TestActKeySkipsResolve(t *testing.T) {
 	fastTiming(t)
 	// The node is gone and would be off screen: key must not care.
