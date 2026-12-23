@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -60,6 +61,103 @@ func killScreenProcesses(name string, sig syscall.Signal) {
 	}
 	if cage != 0 {
 		_ = proc.Kill(cage, sig)
+	}
+}
+
+type procEntry struct {
+	pid, ppid int
+	start     uint64 // clock ticks since boot
+	cgroup    string // the cgroup v2 path
+}
+
+// readProcs lists every process with its parent, start time and cgroup.
+func readProcs() []procEntry {
+	entries, _ := os.ReadDir("/proc")
+	var out []procEntry
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		stat, err1 := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		cg, err2 := os.ReadFile(filepath.Join("/proc", e.Name(), "cgroup"))
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		if p, ok := parseProcEntry(pid, string(stat), string(cg)); ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// parseProcEntry reads the parent (field 4) and start time (field 22) of a
+// /proc/<pid>/stat line and the cgroup v2 line of /proc/<pid>/cgroup.
+func parseProcEntry(pid int, stat, cgroup string) (procEntry, bool) {
+	i := strings.LastIndex(stat, ")")
+	if i < 0 {
+		return procEntry{}, false
+	}
+	f := strings.Fields(stat[i+1:])
+	if len(f) < 20 {
+		return procEntry{}, false
+	}
+	ppid, err1 := strconv.Atoi(f[1])
+	start, err2 := strconv.ParseUint(f[19], 10, 64)
+	if err1 != nil || err2 != nil {
+		return procEntry{}, false
+	}
+	for _, line := range strings.Split(cgroup, "\n") {
+		if path, ok := strings.CutPrefix(line, "0::"); ok {
+			return procEntry{pid: pid, ppid: ppid, start: start, cgroup: path}, true
+		}
+	}
+	return procEntry{}, false
+}
+
+// escapedScopes returns the cgroups that a screen's applications moved
+// into. Chromium-based applications (VS Code, Chrome) move their main
+// process from the screen's slice into a scope named after its PID and
+// overwrite its environment, so neither the slice nor OFFSTAGE_SCREEN
+// finds it. The children it started before the move stay in the slice and
+// name it as their parent. A parent older than the screen (after is the
+// start time of cage) is never taken.
+func escapedScopes(procs []procEntry, slice string, after uint64) []string {
+	byPID := make(map[int]procEntry, len(procs))
+	for _, p := range procs {
+		byPID[p.pid] = p
+	}
+	in := func(p procEntry) bool { return strings.Contains(p.cgroup, "/"+slice+"/") }
+	var out []string
+	for _, p := range procs {
+		parent, ok := byPID[p.ppid]
+		if !ok || !in(p) || in(parent) || parent.start <= after ||
+			!strings.HasSuffix(parent.cgroup, "-"+strconv.Itoa(parent.pid)+".scope") || slices.Contains(out, parent.cgroup) {
+			continue
+		}
+		out = append(out, parent.cgroup)
+	}
+	return out
+}
+
+// scopeProcesses lists the processes in the given cgroups.
+func scopeProcesses(procs []procEntry, cgroups []string) []int {
+	var pids []int
+	for _, p := range procs {
+		if slices.Contains(cgroups, p.cgroup) {
+			pids = append(pids, p.pid)
+		}
+	}
+	return pids
+}
+
+// signalScopes signals every process in the given cgroups.
+func signalScopes(cgroups []string, sig syscall.Signal) {
+	if len(cgroups) == 0 {
+		return
+	}
+	for _, pid := range scopeProcesses(readProcs(), cgroups) {
+		_ = proc.Kill(pid, sig)
 	}
 }
 
