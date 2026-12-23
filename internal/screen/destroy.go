@@ -51,6 +51,10 @@ func Destroy(c *Ctx, rec *registry.Screen) error {
 	CloseConn(rec.Name)
 	StopMirror(rec.Name)
 	killDebug(rec) // before cage: Chromium left the slice and survives it
+	// Read before the slice stops: its processes are the only link to the
+	// scopes that Chromium-based applications moved into.
+	escaped := escapedScopes(readProcs(), sysd.SliceName(rec.Name), rec.CagePIDStart)
+	signalScopes(escaped, syscall.SIGTERM)
 	if sysd.Available() {
 		sysd.StopScreen(rec.Name) // applications, mirror, cage, slice, reset-failed
 		sysd.DisarmTimer(sysd.GCTimerName(rec.Name))
@@ -61,6 +65,12 @@ func Destroy(c *Ctx, rec *registry.Screen) error {
 	if !waitNoProcesses(rec.Name, 3*time.Second) {
 		killScreenProcesses(rec.Name, syscall.SIGKILL)
 		waitNoProcesses(rec.Name, time.Second)
+	}
+	for deadline := time.Now().Add(3 * time.Second); len(scopeProcesses(readProcs(), escaped)) > 0; time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			signalScopes(escaped, syscall.SIGKILL)
+			break
+		}
 	}
 	_ = os.Remove(registry.InnerPath(rec.Name))
 	removeProfiles(rec.Name)
