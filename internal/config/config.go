@@ -109,7 +109,8 @@ type Config struct {
 	Report       Report
 	Update       Update
 	// Tools is the tool profile: core (the default) hides the low-level
-	// tools to save tokens; all registers every tool (OFFSTAGE_TOOLS wins).
+	// tools to save tokens; all registers every tool; lean lists only
+	// load_tools, which adds the others by group (OFFSTAGE_TOOLS wins).
 	Tools string
 
 	Path   string // the config file looked at
@@ -490,9 +491,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("screen.dialogs: %q is not cage or host", c.Dialogs)
 	}
 	switch c.Tools {
-	case "all", "core":
+	case "all", "core", "lean":
 	default:
-		return fmt.Errorf("tools: %q is not all or core", c.Tools)
+		return fmt.Errorf("tools: %q is not all, core or lean", c.Tools)
 	}
 	switch c.Guard.Enabled {
 	case "desktop", "all", "off":

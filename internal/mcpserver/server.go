@@ -130,9 +130,15 @@ func (s *Server) mcpServer() *mcp.Server {
 	if goos == "windows" {
 		text += windowsInstructions
 	}
+	if s.cfg.Tools == "lean" {
+		text = leanInstructions + text
+	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "offstage", Version: version.Version},
 		&mcp.ServerOptions{Instructions: text})
 	s.register(srv)
+	if s.cfg.Tools == "lean" {
+		addLean(srv)
+	}
 	s.applyProfile(srv)
 	return srv
 }

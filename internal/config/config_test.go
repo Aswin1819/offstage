@@ -86,7 +86,7 @@ func TestApplyRejects(t *testing.T) {
 		`[lifecycle]` + "\n" + `safety_timer = "10s"`:  "below 1m",
 		`[cage]` + "\n" + `renderer = "vulkan"`:        "not auto, gles or pixman",
 		`screen = 3`:                                   "",
-		`tools = "min"`:                                "not all or core",
+		`tools = "min"`:                                "not all, core or lean",
 	}
 	for text, want := range cases {
 		cfg := Default()
@@ -259,7 +259,7 @@ func TestToolsProfile(t *testing.T) {
 		t.Errorf("env wins: tools = %q, err = %v", cfg.Tools, err)
 	}
 	t.Setenv("OFFSTAGE_TOOLS", "min")
-	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "not all or core") {
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "not all, core or lean") {
 		t.Errorf("bad env: err = %v", err)
 	}
 }

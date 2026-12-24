@@ -102,3 +102,88 @@ func TestNativeProfile(t *testing.T) {
 		t.Error("core lists no tools")
 	}
 }
+
+// The lean profile starts with one tool, and load_tools adds a group and
+// tells the client.
+func TestLeanProfile(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cfg := config.Default()
+	cfg.Tools = "lean"
+	ctx := context.Background()
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := newServer(cfg).mcpServer().Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	changed := make(chan struct{}, 8)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, &mcp.ClientOptions{
+		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { changed <- struct{}{} },
+	}).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	list := func() (names []string) {
+		res, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tl := range res.Tools {
+			names = append(names, tl.Name)
+		}
+		return names
+	}
+	if got := list(); !slices.Equal(got, []string{loadTools}) {
+		t.Fatalf("first list = %v, want load_tools only", got)
+	}
+	call := func(groups ...string) *mcp.CallToolResult {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: loadTools, Arguments: map[string]any{"groups": groups}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	for len(changed) > 0 {
+		<-changed
+	}
+	if res := call("screen"); res.IsError {
+		t.Fatal(textResultText(res))
+	}
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Error("the client was not told that the list changed")
+	}
+	got := list()
+	for _, name := range []string{loadTools, "screen_create", "snapshot", "act", "steps"} {
+		if !slices.Contains(got, name) {
+			t.Errorf("after screen, the list lacks %s: %v", name, got)
+		}
+	}
+	if slices.Contains(got, "mirror") {
+		t.Error("mirror is listed, but the group more is not loaded")
+	}
+	if !call("nope").IsError || !call().IsError {
+		t.Error("an unknown or empty group gave no error")
+	}
+}
+
+// A renamed tool must not fall out of its group without notice.
+func TestLeanGroupsNameRealTools(t *testing.T) {
+	all, _ := listWithBare(t, "all")
+	for _, g := range leanGroups {
+		for _, name := range g.tools {
+			if !slices.Contains(all, name) && available(name) {
+				t.Errorf("group %s names %s, which is no tool", g.name, name)
+			}
+		}
+	}
+	core, coreChars := listWithBare(t, "core")
+	lean, leanChars := listWithBare(t, "lean")
+	t.Logf("tools/list: core=%d tools %d chars, lean=%d tools %d chars", len(core), coreChars, len(lean), leanChars)
+	if leanChars*20 > coreChars {
+		t.Errorf("the lean list has %d chars, core has %d", leanChars, coreChars)
+	}
+}

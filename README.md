@@ -334,6 +334,10 @@ The default, `tools = "core"`, hides the low-level tools (`double_click`,
 `browser_emulate`, `browser_storage`, `browser_downloads`,
 `browser_notifications`, `browser_links`) to save tokens. `act`, `steps` and
 `browser_act` cover their use. `tools = "all"` registers every tool.
+`tools = "lean"` lists one tool, `load_tools`. The agent calls it with the
+groups it needs (`browser`, `browser_debug`, `browser_test`, `screen`, `more`)
+and the tools of those groups join the list. Use it with a client that reads
+the list again on `notifications/tools/list_changed`.
 `OFFSTAGE_TOOLS=all` wins over the file.
 
 ```toml
