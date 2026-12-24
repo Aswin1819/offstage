@@ -65,6 +65,30 @@ func eval(t *testing.T, b *Browser, expr string) string {
 	return string(j)
 }
 
+// Software compositing must not take WebGL away from the page under test.
+func TestWebGLStillWorks(t *testing.T) {
+	b := start(t)
+	if got := eval(t, b, "!!document.createElement('canvas').getContext('webgl')"); got != "true" {
+		t.Errorf("webgl context: %s", got)
+	}
+}
+
+func BenchmarkCaptureStillPage(b *testing.B) {
+	br, err := Start(context.Background(), Options{})
+	if err != nil {
+		b.Skip(err)
+	}
+	defer br.Close()
+	if err := br.Navigate(context.Background(), dataURL(testPage)); err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		if _, err := br.Capture(false); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestCaptureAndClose(t *testing.T) {
 	b := start(t)
 	img, err := b.Capture(false)

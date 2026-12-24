@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,7 +124,14 @@ func Start(ctx context.Context, o Options) (*Browser, error) {
 	}
 	args := []string{o.Chrome, "--no-first-run", "--no-default-browser-check",
 		"--remote-debugging-port=" + strconv.Itoa(b.port), "--user-data-dir=" + b.profile,
-		fmt.Sprintf("--window-size=%d,%d", o.Width, o.Height), "about:blank"}
+		fmt.Sprintf("--window-size=%d,%d", o.Width, o.Height)}
+	if runtime.GOOS == "windows" {
+		// Page.captureScreenshot waits for a frame that comes back from the GPU,
+		// for half a second or more on a still page. With software compositing it
+		// takes a fraction of that. WebGL keeps the GPU.
+		args = append(args, "--disable-gpu-compositing")
+	}
+	args = append(args, "about:blank")
 	b.exited = make(chan struct{})
 	var err error
 	if o.Headed {
@@ -377,7 +385,8 @@ func (b *Browser) Navigate(ctx context.Context, url string) error {
 // Capture returns a screenshot of the page. cursor is ignored: the
 // browser has no pointer.
 func (b *Browser) Capture(cursor bool) (*image.RGBA, error) {
-	r, err := b.call("Page.captureScreenshot", map[string]any{"format": "png"})
+	// optimizeForSpeed only lowers the PNG compression: the pixels are the same.
+	r, err := b.call("Page.captureScreenshot", map[string]any{"format": "png", "optimizeForSpeed": true})
 	if err != nil {
 		return nil, err
 	}
@@ -392,6 +401,9 @@ func (b *Browser) Capture(cursor bool) (*image.RGBA, error) {
 	img, err := png.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
+	}
+	if out, ok := img.(*image.RGBA); ok { // a PNG without alpha: no copy needed
+		return out, nil
 	}
 	out := image.NewRGBA(img.Bounds())
 	draw.Draw(out, out.Bounds(), img, img.Bounds().Min, draw.Src)
