@@ -6,6 +6,22 @@ their agents read it after an update. "Retest" names what to try again.
 Each build is a GitHub pre-release with the same name. The plugin from the
 `beta` branch pins the newest build.
 
+## v0.11.5-beta.13 (2026-12-24)
+
+- Bare v0.1.50 rolls out with this build (Linux and Windows). It brings
+  these Bare changes since v0.1.49:
+  - OFS-139: inline SVG shapes with `fill-rule="evenodd"` now show their
+    holes. Retest: a path with an inner subpath shows a hole in the
+    screenshot.
+  - OFS-141: the CSS `translate` property reads `calc()` lengths in its
+    two-value form, so Tailwind v4 `translate-x-*` classes move elements.
+  - OFS-142: an inline SVG with a `viewBox` and a CSS height takes its
+    width from the aspect ratio. Flex siblings no longer collapse to 0px.
+  - OFS-143: `overflow: hidden` on a box with `border-radius` clips its
+    children to the round corners in screenshots.
+  - Also: WebRTC call work behind the opt-in `BARE_WEBRTC=1` switch. It is
+    off by default.
+
 ## v0.11.5-beta.12 (2026-12-24)
 
 - Linux: `destroy` now ends VS Code and other Chromium-based apps that
