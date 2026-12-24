@@ -212,7 +212,12 @@ type frame struct {
 	boxes   []*[4]float64 // nil: no box
 }
 
-func (s *cdpSource) Nodes(ctx context.Context) ([]Node, error) {
+func (s *cdpSource) Nodes(ctx context.Context) ([]Node, error) { return s.nodes(ctx, true) }
+
+// Tree is Nodes without the centres and the sizes.
+func (s *cdpSource) Tree(ctx context.Context) ([]Node, error) { return s.nodes(ctx, false) }
+
+func (s *cdpSource) nodes(ctx context.Context, boxes bool) ([]Node, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var tl struct {
@@ -234,7 +239,7 @@ func (s *cdpSource) Nodes(ctx context.Context) ([]Node, error) {
 		}
 		live[t.TargetID] = true
 		tried++
-		f, err := s.read(ctx, t.TargetID, t.Type)
+		f, err := s.read(ctx, t.TargetID, t.Type, boxes)
 		if ctx.Err() != nil {
 			return nil, unreachable(ctx.Err())
 		}
@@ -285,18 +290,23 @@ func (s *cdpSource) Nodes(ctx context.Context) ([]Node, error) {
 	for _, n := range out {
 		keys[n.Key] = true
 	}
-	s.last = make(map[string]Node, len(out))
 	for i, n := range out {
 		if owner := owners[target(n.Key)]; n.Parent == "" && keys[owner] {
 			out[i].Parent = owner
 		}
-		s.last[n.Key] = out[i]
+	}
+	if boxes {
+		s.last = make(map[string]Node, len(out))
+		for _, n := range out {
+			s.last[n.Key] = n
+		}
 	}
 	return out, nil
 }
 
-// read reads the AX tree of one target and the box of each kept node.
-func (s *cdpSource) read(ctx context.Context, target, typ string) (*frame, error) {
+// read reads the AX tree of one target, and the box of each kept node when
+// boxes is set.
+func (s *cdpSource) read(ctx context.Context, target, typ string, boxes bool) (*frame, error) {
 	se, err := s.session(ctx, target, typ)
 	if err != nil {
 		return nil, err
@@ -309,10 +319,19 @@ func (s *cdpSource) read(ctx context.Context, target, typ string) (*frame, error
 	}
 	f := convert(target, tree.Nodes)
 	f.boxes = make([]*[4]float64, len(f.nodes))
-	// ponytail: one DOM.getBoxModel per node, 16 in flight; DOMSnapshot.captureSnapshot is the next step if this is still slow.
+	if !boxes {
+		return f, nil
+	}
+	if err := s.bulkBoxes(ctx, se.id, f); err != nil {
+		return nil, err
+	}
+	// One DOM.getBoxModel for each node that the bulk read left out, 16 in flight.
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(16)
 	for i, b := range f.backend {
+		if f.boxes[i] != nil {
+			continue
+		}
 		g.Go(func() error {
 			c, err := s.centre(gctx, se.id, b)
 			if isProto(err) {
@@ -323,6 +342,118 @@ func (s *cdpSource) read(ctx context.Context, target, typ string) (*frame, error
 		})
 	}
 	return f, g.Wait()
+}
+
+// minBulk is the number of nodes from which one DOMSnapshot costs less than
+// a DOM.getBoxModel for each node.
+const minBulk = 32
+
+// glyphRoles are the nodes of plain text. DOM.getBoxModel rounds their box out
+// to whole pixels, a few pixels from the bulk one, so they are no
+// reference for the scale.
+var glyphRoles = map[string]bool{"StaticText": true, "InlineTextBox": true, "ListMarker": true}
+
+// bulkBoxes fills f.boxes from one DOMSnapshot. The snapshot has document
+// coordinates in a unit that depends on the display scale and the page zoom,
+// so it takes the scale from one node and checks it on others with
+// DOM.getBoxModel. When a check fails it fills nothing. It covers the main
+// document only: a node of a same-process iframe stays nil. Only a transport
+// failure is an error.
+func (s *cdpSource) bulkBoxes(ctx context.Context, session string, f *frame) error {
+	if len(f.nodes) < minBulk {
+		return nil
+	}
+	var snap struct {
+		Documents []struct {
+			ScrollOffsetX, ScrollOffsetY float64
+			Nodes                        struct{ BackendNodeID []int }
+			Layout                       struct {
+				NodeIndex []int
+				Bounds    [][]float64
+			}
+		}
+	}
+	if err := s.call(ctx, session, "DOMSnapshot.captureSnapshot", map[string]any{"computedStyles": []string{}}, &snap); err != nil {
+		if isProto(err) {
+			return nil
+		}
+		return err
+	}
+	if len(snap.Documents) == 0 {
+		return nil
+	}
+	doc := snap.Documents[0]
+	raw := make(map[int][4]float64, len(doc.Layout.NodeIndex)) // centre and size, unscaled
+	twice := map[int]bool{}
+	for i, n := range doc.Layout.NodeIndex {
+		if i >= len(doc.Layout.Bounds) || n < 0 || n >= len(doc.Nodes.BackendNodeID) || len(doc.Layout.Bounds[i]) != 4 {
+			continue
+		}
+		id, b := doc.Nodes.BackendNodeID[n], doc.Layout.Bounds[i]
+		if _, ok := raw[id]; ok {
+			twice[id] = true // several boxes: getBoxModel knows which one counts
+			continue
+		}
+		raw[id] = [4]float64{b[0] + b[2]/2 - doc.ScrollOffsetX, b[1] + b[3]/2 - doc.ScrollOffsetY, b[2], b[3]}
+	}
+	var at, elements []int // indexes in f of the nodes with a usable box
+	for i, id := range f.backend {
+		b, ok := raw[id]
+		if !ok || twice[id] || b[2] <= 0 || b[3] <= 0 || f.nodes[i].Role == "RootWebArea" { // the root does not scroll
+			continue
+		}
+		at = append(at, i)
+		if !glyphRoles[f.nodes[i].Role] {
+			elements = append(elements, i)
+		}
+	}
+	if len(elements) == 0 {
+		return nil
+	}
+	scale, last := 0.0, len(elements)-1
+	for _, i := range []int{elements[0], elements[last/3], elements[2*last/3], elements[last]} {
+		c, err := s.centre(ctx, session, f.backend[i])
+		if isProto(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		b := raw[f.backend[i]]
+		if scale == 0 {
+			scale = c[2] / b[2]
+		}
+		for k := range c {
+			if math.Abs(b[k]*scale-c[k]) > 1 {
+				return nil
+			}
+		}
+	}
+	for _, i := range at {
+		b := raw[f.backend[i]]
+		f.boxes[i] = &[4]float64{b[0] * scale, b[1] * scale, b[2] * scale, b[3] * scale}
+	}
+	return nil
+}
+
+// Place returns n with its centre and size as they are now.
+func (s *cdpSource) Place(ctx context.Context, n Node) (Node, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	se, backend, err := s.node(n.Key)
+	if err != nil {
+		return n, err
+	}
+	c, err := s.centre(ctx, se.id, backend)
+	if err != nil {
+		return n, nodeErr(n.Key, err)
+	}
+	ox, oy, root, _, err := s.origin(ctx, target(n.Key), 0)
+	if err != nil {
+		return n, nodeErr(n.Key, err)
+	}
+	place(&n, c, ox, oy, root, se)
+	return n, nil
 }
 
 // centre returns the mean and the width and height of the border quad of

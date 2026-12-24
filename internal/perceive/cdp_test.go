@@ -102,6 +102,8 @@ func (f *fakeCaller) Call(_ context.Context, session, method string, params any)
 			return nil, err
 		}
 		return f.trees[session], nil
+	case "DOMSnapshot.captureSnapshot":
+		return nil, &cdpError{Code: -32601, Message: "no DOMSnapshot"} // the boxes come one by one
 	case "DOM.getNodeForLocation":
 		if f.hitErr != nil {
 			return nil, f.hitErr

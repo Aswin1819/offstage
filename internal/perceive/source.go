@@ -29,6 +29,28 @@ type hitTester interface {
 	HitTest(ctx context.Context, key string) error
 }
 
+// treeReader is a Source that can read its nodes without their positions,
+// which costs less. The loops that only wait for a change use it.
+type treeReader interface {
+	// Tree returns the nodes that Nodes returns, with no centre and no size.
+	Tree(ctx context.Context) ([]Node, error)
+}
+
+// placer is a Source that can place one node without a read of the tree.
+type placer interface {
+	// Place returns n with a fresh centre and size, or an error when n has no box now.
+	Place(ctx context.Context, n Node) (Node, error)
+}
+
+// treeOf returns the cheapest read of src that DiffNodes can compare, and
+// whether its nodes lack positions.
+func treeOf(src Source) (read func(context.Context) ([]Node, error), bare bool) {
+	if t, ok := src.(treeReader); ok {
+		return t.Tree, true
+	}
+	return src.Nodes, false
+}
+
 // The probes of Choose, replaced in tests so that no test dials a real bus.
 var (
 	ocrOK    = setup.HasEnglishOCR

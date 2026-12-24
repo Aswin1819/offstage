@@ -324,6 +324,17 @@ func stable(ctx context.Context, src Source, n Node) (Node, error) {
 			return n, ctx.Err()
 		case <-time.After(settlePoll):
 		}
+		if p, ok := src.(placer); ok {
+			// An error means that n is gone or has no box: the full read tells which.
+			if at, err := p.Place(ctx, n); err == nil {
+				still := at.X == n.X && at.Y == n.Y
+				n, seen = at, true
+				if still {
+					return n, nil
+				}
+				continue
+			}
+		}
 		nodes, err := src.Nodes(ctx)
 		if err != nil {
 			if !isStale(err) {
@@ -369,6 +380,7 @@ func pressAt(ctx context.Context, in inputter, n Node, press func() error) error
 // focused, or until typeFocusWait, and reports whether it did. A click can
 // give the focus late, and text typed before it is lost.
 func waitFocus(ctx context.Context, src Source, key string) bool {
+	read, _ := treeOf(src)
 	deadline := time.Now().Add(typeFocusWait)
 	for time.Now().Before(deadline) {
 		select {
@@ -376,7 +388,7 @@ func waitFocus(ctx context.Context, src Source, key string) bool {
 			return false
 		case <-time.After(settlePoll):
 		}
-		nodes, err := src.Nodes(ctx)
+		nodes, err := read(ctx)
 		if err == nil && slices.ContainsFunc(nodes, func(x Node) bool {
 			return x.Key == key && slices.Contains(x.States, "focused")
 		}) {
@@ -407,11 +419,14 @@ func resolve(old Node, fresh, filtered []Node) (Node, error) {
 // read to the start of the next, until the tree has not changed for
 // settleFirstQuiet (no change seen yet) or settleQuiet (after a change), or
 // until settleTimeout. The quiet time counts from the start of the last read
-// that saw a change. A timeout returns the last read.
+// that saw a change. A timeout returns the last read. A source that can read
+// its tree without positions does so while it waits, and reads them once at
+// the end.
 func settle(ctx context.Context, src Source, m Mode, prev []Node) ([]Node, error) {
 	start := time.Now()
 	changed := start
 	quiet := settleFirstQuiet
+	read, bare := treeOf(src)
 	for next := start; ; {
 		next = next.Add(settlePoll)
 		select {
@@ -420,7 +435,7 @@ func settle(ctx context.Context, src Source, m Mode, prev []Node) ([]Node, error
 		case <-time.After(time.Until(next)):
 		}
 		readAt := time.Now()
-		nodes, err := src.Nodes(ctx)
+		nodes, err := read(ctx)
 		switch {
 		case isStale(err):
 			// a node vanished mid-read: try again next tick
@@ -435,7 +450,14 @@ func settle(ctx context.Context, src Source, m Mode, prev []Node) ([]Node, error
 			prev = cur
 		}
 		if now := time.Now(); now.Sub(changed) >= quiet || now.Sub(start) >= settleTimeout {
-			return prev, nil
+			if !bare {
+				return prev, nil
+			}
+			nodes, err := src.Nodes(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return Filter(nodes, m, ""), nil
 		}
 	}
 }
