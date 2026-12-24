@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
@@ -55,7 +56,7 @@ func (s *ocrSource) Nodes(ctx context.Context) ([]Node, error) {
 }
 
 func (s *ocrSource) read(ctx context.Context) ([]Node, error) {
-	if _, err := exec.LookPath("tesseract"); err != nil {
+	if !ocrInstalled() {
 		return nil, screen.Errf(screen.CodeNoSource, ocrHint, "tesseract is not installed")
 	}
 	// Full size and PNG only: a downscaled or JPEG image reads worse, and
@@ -64,15 +65,7 @@ func (s *ocrSource) read(ctx context.Context) ([]Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	var nodes []Node
-	if s.sparse {
-		nodes, err = sparseRead(ctx, shot.Data)
-	} else {
-		var out []byte
-		if out, err = tesseract(ctx, shot.Data); err == nil {
-			nodes = parseTSV(out)
-		}
-	}
+	nodes, err := frames.read(ctx, shot.Data, s.sparse)
 	if err != nil {
 		return nil, err
 	}
@@ -85,6 +78,70 @@ func (s *ocrSource) read(ctx context.Context) ([]Node, error) {
 			nodes[i].H = int(float64(nodes[i].H)*shot.LogicalPerPixel + 0.5)
 		}
 	}
+	return nodes, nil
+}
+
+// The Tesseract calls, replaced in tests.
+var (
+	ocrInstalled = func() bool { _, err := exec.LookPath("tesseract"); return err == nil }
+	runOCR       = tesseract
+)
+
+// frameKey names one read of one frame: the same pixels in the same page mode
+// always give the same text.
+type frameKey struct {
+	png    [sha256.Size]byte
+	sparse bool
+}
+
+type frameRead struct {
+	key   frameKey
+	nodes []Node // in image pixels
+}
+
+// frameCache keeps the text of the last frames that Tesseract read. act and
+// expect read the screen several times until it settles, and most of those
+// frames are the same: a hash takes about a millisecond, a read several
+// hundred. It outlives a source, because each tool call opens a new one.
+type frameCache struct {
+	mu    sync.Mutex
+	reads []frameRead // least recently used first
+}
+
+// maxFrames covers the two frames of a blinking caret on a few screens.
+const maxFrames = 8
+
+var frames frameCache
+
+func (c *frameCache) read(ctx context.Context, data []byte, sparse bool) ([]Node, error) {
+	key := frameKey{sha256.Sum256(data), sparse}
+	c.mu.Lock()
+	if i := slices.IndexFunc(c.reads, func(r frameRead) bool { return r.key == key }); i >= 0 {
+		hit := c.reads[i]
+		c.reads = append(slices.Delete(c.reads, i, i+1), hit)
+		c.mu.Unlock()
+		return slices.Clone(hit.nodes), nil // the caller scales them in place
+	}
+	c.mu.Unlock()
+	var nodes []Node
+	var err error
+	if sparse {
+		nodes, err = sparseRead(ctx, data)
+	} else {
+		var out []byte
+		if out, err = runOCR(ctx, data); err == nil {
+			nodes = parseTSV(out)
+		}
+	}
+	if err != nil {
+		return nil, err // never cached: the next read can succeed
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.reads) >= maxFrames {
+		c.reads = slices.Delete(c.reads, 0, 1)
+	}
+	c.reads = append(c.reads, frameRead{key, slices.Clone(nodes)})
 	return nodes, nil
 }
 
@@ -121,9 +178,9 @@ func sparseRead(ctx context.Context, data []byte) ([]Node, error) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		invOut, invErr = tesseract(ctx, inv, "--psm", "11")
+		invOut, invErr = runOCR(ctx, inv, "--psm", "11")
 	}()
-	out, err := tesseract(ctx, data, "--psm", "11")
+	out, err := runOCR(ctx, data, "--psm", "11")
 	<-done
 	if err != nil {
 		return nil, err
@@ -153,14 +210,36 @@ func invertPNG(data []byte) ([]byte, error) {
 	}
 	b := img.Bounds()
 	out := image.NewNRGBA(b)
+	if src, ok := opaquePix(img); ok {
+		for i := 0; i+3 < len(src); i += 4 {
+			out.Pix[i], out.Pix[i+1], out.Pix[i+2], out.Pix[i+3] = 255-src[i], 255-src[i+1], 255-src[i+2], 255
+		}
+		return encodeRaw(out)
+	}
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
 			out.SetNRGBA(x, y, color.NRGBA{255 - c.R, 255 - c.G, 255 - c.B, c.A})
 		}
 	}
+	return encodeRaw(out)
+}
+
+// opaquePix returns the pixels of a decoded capture when each is 4 bytes,
+// tightly packed and opaque, so that they need no colour conversion.
+func opaquePix(img image.Image) ([]byte, bool) {
+	switch m := img.(type) {
+	case *image.RGBA:
+		return m.Pix, m.Stride == 4*m.Rect.Dx() && m.Opaque()
+	case *image.NRGBA:
+		return m.Pix, m.Stride == 4*m.Rect.Dx() && m.Opaque()
+	}
+	return nil, false
+}
+
+func encodeRaw(img image.Image) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(&buf, out); err != nil {
+	if err := (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(&buf, img); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil

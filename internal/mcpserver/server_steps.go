@@ -39,14 +39,15 @@ const (
 var stepsPoll = 100 * time.Millisecond
 
 func (s *Server) registerSteps(srv *mcp.Server) {
-	tool(s, srv, "steps", `Run native-app steps in one call, by locator instead of ref. One per line: click|double_click|open|hover LOC (open = click then Return), type LOC "text" (type "text" alone goes to the focused element: a terminal, an editor), scroll LOC up|down, key ctrl+s, expect LOC CHECK (retries until timeout_ms). LOC is role=button name="Save" (name~"part" for a substring). A LOC that matches nothing is read again until timeout_ms, so a step can target the view that the step before it opens. Stops at the first failure: a missing or ambiguous LOC fails. The reply starts with "ok (" or "FAILED line N". Set report_path to export a local HTML review.`, s.steps)
+	tool(s, srv, "steps", `Run native-app steps in one call, by locator instead of ref. One per line: click|double_click|open|hover LOC (open = click then Return), fill LOC "text" (replaces the text of a field), type LOC "text" (type "text" alone goes to the focused element: a terminal, an editor), scroll LOC up|down, key ctrl+s, expect LOC CHECK (retries until timeout_ms). LOC is role=button name="Save" (name~"part" for a substring); in="Billing" keeps the matches inside that container and nth=2 picks one. A LOC that matches nothing is read again until timeout_ms, so a step can target the view that the step before it opens. Stops at the first failure: a missing or ambiguous LOC fails. Put try before a step to skip it when its LOC is absent (try click name="Accept cookies"). The reply starts with "ok (" or "FAILED line N". Set report_path to export a local HTML review.`, s.steps)
 }
 
 // step is one parsed line.
 type step struct {
 	n      int // line number in the script, from 1
 	raw    string
-	verb   string // click, double_click, open, hover, type, scroll, key or expect
+	verb   string // click, double_click, open, hover, type, fill, scroll, key or expect
+	try    bool   // skip the step when its locator matches nothing
 	loc    perceive.ExpectLine
 	text   string
 	focus  bool // type without a locator: the text goes to the focused element
@@ -83,12 +84,23 @@ func parseStep(raw string) (step, error) {
 	st := step{raw: raw, verb: verb}
 	var err error
 	switch verb {
+	case "try":
+		if st, err = parseStep(rest); err != nil {
+			return st, err
+		}
+		if st.try || st.focus || st.verb == "key" || st.verb == "expect" {
+			return st, fmt.Errorf("try needs a step with a LOC, for example try click name=\"Accept\"")
+		}
+		st.raw, st.try = raw, true
 	case "click", "double_click", "open", "hover":
 		st.loc, err = perceive.ParseLoc(rest)
-	case "type":
+	case "type", "fill":
 		i := quotedStart(rest)
-		if i < 0 {
+		if i < 0 && verb == "type" {
 			return st, fmt.Errorf(`type needs LOC "text", or only "text" for the focused element`)
+		}
+		if i <= 0 && verb == "fill" {
+			return st, fmt.Errorf(`fill needs LOC "text"`)
 		}
 		if st.text, err = strconv.Unquote(rest[i:]); err != nil {
 			return st, fmt.Errorf(`the text is not a quoted string (write \\ for a backslash and \" for a quote): %v`, err)
@@ -112,7 +124,7 @@ func parseStep(raw string) (step, error) {
 			err = fmt.Errorf("expect needs LOC CHECK")
 		}
 	default:
-		err = fmt.Errorf("unknown step %q (click, double_click, open, hover, type, scroll, key, expect)", verb)
+		err = fmt.Errorf("unknown step %q (click, double_click, open, hover, type, fill, scroll, key, expect, try)", verb)
 	}
 	return st, err
 }
@@ -143,7 +155,15 @@ type stepEnv struct {
 	in     stepsIn
 	act    func(context.Context, actIn) (*mcp.CallToolResult, error)
 	review *reviewhtml.Run
+	// skipped, when set, gets the line of each try step that found nothing.
+	skipped *[]int
 }
+
+// tryWait is how long a try step waits for its element at most: a banner that
+// is usually absent must not cost the whole timeout on each run.
+const tryWait = 500 * time.Millisecond
+
+const reasonNotFound = "Element not found"
 
 // run runs the steps. It returns "" when all pass, else the report of the
 // first failure, which starts with "FAILED line N".
@@ -154,20 +174,43 @@ func (e stepEnv) run(ctx context.Context, steps []step, expectWait time.Duration
 			why = e.expect(ctx, st, expectWait)
 			reason = "Expectation not met"
 		} else {
-			why, reason = e.action(ctx, st, expectWait)
+			wait := expectWait
+			if st.try {
+				wait = min(wait, tryWait)
+			}
+			why, reason = e.action(ctx, st, wait)
+			if st.try && reason == reasonNotFound {
+				if e.skipped != nil {
+					*e.skipped = append(*e.skipped, st.n)
+				}
+				if e.review != nil {
+					e.review.Rows[i].Reason = "Optional element absent"
+				}
+				continue
+			}
 		}
 		if why != "" {
 			if e.review != nil {
 				e.review.Status = reviewhtml.Failed
 				e.review.Rows[i].Status, e.review.Rows[i].Reason = reviewhtml.Failed, reason
 			}
-			return fmt.Sprintf("FAILED line %d: %s: %s", st.n, st.raw, why)
+			return fmt.Sprintf("FAILED line %d: %s: %s\npassed %d of %d steps", st.n, st.raw, why, i, len(steps))
 		}
 		if e.review != nil {
 			e.review.Rows[i].Status = reviewhtml.Passed
 		}
 	}
 	return ""
+}
+
+// okLine is the reply of a run that passed. It names the try steps that did
+// nothing, so that "ok" never hides them.
+func okLine(steps int, took time.Duration, skipped []int) string {
+	s := fmt.Sprintf("ok (%d steps, %d ms)", steps, took.Milliseconds())
+	if len(skipped) > 0 {
+		s += fmt.Sprintf("; skipped, element absent: line %s", strings.Trim(strings.ReplaceAll(fmt.Sprint(skipped), " ", ", "), "[]"))
+	}
+	return s
 }
 
 // action resolves the one node of the step and acts on it as act does. A
@@ -203,13 +246,10 @@ func (e stepEnv) action(ctx context.Context, st step, wait time.Duration) (strin
 		if len(near) > 0 {
 			why += "\nnearest: " + strings.Join(near, ", ")
 		}
-		return why, "Element not found"
+		return why, reasonNotFound
 	case len(got) > 1 && st.verb != "key":
-		names := make([]string, 0, 3)
-		for _, n := range got[:min(len(got), 3)] {
-			names = append(names, fmt.Sprintf("%s %q", n.Role, n.Name))
-		}
-		return fmt.Sprintf("duplicate: %d elements match (%s); add role= or an exact name=", len(got), strings.Join(names, ", ")), "Multiple elements matched"
+		return fmt.Sprintf("duplicate: %d elements match (%s); add nth=, in=, role= or an exact name=",
+			len(got), strings.Join(perceive.Candidates(got[:min(len(got), 4)]), ", ")), "Multiple elements matched"
 	}
 	return e.send(ctx, st, got[0].Ref)
 }
@@ -335,12 +375,13 @@ func (s *Server) steps(in stepsIn) (result *mcp.CallToolResult, runErr error) {
 		wait = time.Duration(in.TimeoutMs) * time.Millisecond
 	}
 	start := time.Now()
-	env := stepEnv{src: src, t: t, in: in, act: s.actContext, review: review}
+	var skipped []int
+	env := stepEnv{src: src, t: t, in: in, act: s.actContext, review: review, skipped: &skipped}
 	if review != nil {
 		review.Status, review.Reason = reviewhtml.Passed, ""
 	}
 	if why := env.run(ctx, steps, wait); why != "" {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: why}}}, nil
 	}
-	return plain(fmt.Sprintf("ok (%d steps, %d ms)", len(steps), time.Since(start).Milliseconds())), nil
+	return plain(okLine(len(steps), time.Since(start), skipped)), nil
 }

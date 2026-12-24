@@ -14,12 +14,17 @@ import (
 //	[expect] LOC count N
 //	[expect] LOC text="x" | text~"x" | value="x" | value~"x"
 //
-// LOC is one or more of ref=e7, role=button, name="Save", name~"part".
+// LOC is one or more of ref=e7, role=button, name="Save", name~"part",
+// in="Billing" (inside a container of that name) and nth=2 (the second match
+// in document order, from 1).
 // "=" is an exact match. "~" is a case-insensitive substring match.
 type ExpectLine struct {
 	Raw             string
 	ref, role, name string
 	nameSub         bool
+	in              string // name of an ancestor, "" for any place
+	inSub           bool
+	nth             int    // 1-based pick among the matches, 0 for none
 	pred            string // a bare predicate, "count", "text" or "value"
 	n               int    // count
 	arg             string // text or value
@@ -115,6 +120,17 @@ func parseExpectLine(raw string) (ExpectLine, error) {
 			l.role, hasLoc = t.val, true
 		case t.op != "" && t.key == "name":
 			l.name, l.nameSub, hasLoc = t.val, t.op == "~", true
+		case t.op != "" && t.key == "in":
+			if t.val == "" {
+				return l, fmt.Errorf("in needs the name of a container")
+			}
+			l.in, l.inSub = t.val, t.op == "~"
+		case t.key == "nth" && t.op == "=":
+			n, err := strconv.Atoi(t.val)
+			if err != nil || n < 1 {
+				return l, fmt.Errorf("nth needs a number from 1")
+			}
+			l.nth = n
 		case t.op != "" && (t.key == "text" || t.key == "value"):
 			if l.pred != "" {
 				return l, fmt.Errorf("more than one check")
@@ -144,6 +160,8 @@ func parseExpectLine(raw string) (ExpectLine, error) {
 	switch {
 	case !hasLoc:
 		return l, fmt.Errorf("no locator (ref=, role=, name=)")
+	case l.nth > 0 && l.pred == "count":
+		return l, fmt.Errorf("nth picks one element, so count does not apply")
 	case l.pred == "":
 		return l, fmt.Errorf("no check (visible, hidden, enabled, disabled, checked, unchecked, focused, count N, text=, value=)")
 	}
@@ -157,8 +175,39 @@ func eqOrSub(have, want string, sub bool) bool {
 	return have == want
 }
 
-// matches returns the nodes the locator names.
-func (l ExpectLine) matches(nodes []Node, t *Table) ([]Node, error) {
+// inside reports whether an ancestor of n has the name that in= asks for.
+func (l ExpectLine) inside(n Node, byKey map[string]Node) bool {
+	for k, i := n.Parent, 0; k != "" && i <= len(byKey); i++ { // the cap guards against a cycle
+		p := byKey[k]
+		if p.Name != "" && eqOrSub(p.Name, l.in, l.inSub) {
+			return true
+		}
+		k = p.Parent
+	}
+	return false
+}
+
+// pick applies nth to the matches m, which are in document order.
+func (l ExpectLine) pick(m []Node) []Node {
+	switch {
+	case l.nth == 0:
+		return m
+	case l.nth > len(m):
+		return nil
+	}
+	return m[l.nth-1 : l.nth]
+}
+
+// matches returns the nodes the locator names, before nth. all is the
+// unfiltered read, which holds the containers that in= looks for.
+func (l ExpectLine) matches(nodes, all []Node, t *Table) ([]Node, error) {
+	var byKey map[string]Node
+	if l.in != "" {
+		byKey = make(map[string]Node, len(all))
+		for _, n := range all {
+			byKey[n.Key] = n
+		}
+	}
 	var out []Node
 	if l.ref != "" {
 		old, ok := t.Lookup(l.ref)
@@ -176,15 +225,27 @@ func (l ExpectLine) matches(nodes []Node, t *Table) ([]Node, error) {
 		t.fillRefs(out)
 	}
 	return slices.DeleteFunc(out, func(n Node) bool {
-		return (l.role != "" && n.Role != l.role) || (l.name != "" && !eqOrSub(n.Name, l.name, l.nameSub))
+		return (l.role != "" && n.Role != l.role) || (l.name != "" && !eqOrSub(n.Name, l.name, l.nameSub)) ||
+			(l.in != "" && !l.inside(n, byKey))
 	}), nil
 }
 
 // check returns "" when the line holds, else what was found.
 func (l ExpectLine) check(nodes []Node, t *Table) string {
-	m, err := l.matches(nodes, t)
+	m, err := l.matches(nodes, nodes, t)
 	if err != nil {
 		return err.Error()
+	}
+	if l.nth > 0 {
+		// Count as Locate does: over the interactive matches when there are
+		// any, so that nth names the same element in a click and in an expect.
+		if im, err := l.matches(Filter(nodes, ModeInteractive, ""), nodes, t); err == nil && len(im) > 0 {
+			m = im
+		}
+		total := len(m)
+		if m = l.pick(m); len(m) == 0 && l.pred != "hidden" {
+			return fmt.Sprintf("nth=%d, but %d elements match", l.nth, total)
+		}
 	}
 	if l.pred == "count" {
 		if len(m) == l.n {

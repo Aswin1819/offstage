@@ -65,7 +65,7 @@ func (s *Server) desktopShot(window string, settleMs int, path string, o screen.
 	if err != nil {
 		return nil, err
 	}
-	return shotResult(res, desktop.Name, path)
+	return shotResult(res, desktop.Name, path, nil)
 }
 
 // desktopPointer runs pointer input on the desktop and restores the cursor.

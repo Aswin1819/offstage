@@ -354,14 +354,14 @@ func TestShotResultPath(t *testing.T) {
 	t.Setenv("LocalAppData", cache) // the cache directory on Windows
 	res := &screen.ShotResult{Data: []byte("png-bytes"), MIME: "image/png", Width: 4, Height: 3, Scale: 1}
 
-	inline, err := shotResult(res, "hc1", "")
+	inline, err := shotResult(res, "hc1", "", nil)
 	if err != nil || len(inline.Content) != 2 {
 		t.Fatalf("no path: err=%v content=%d, want the image plus geometry", err, len(inline.Content))
 	}
 
 	explicit := filepath.Join(t.TempDir(), "a", "b", "x.png")
 	for _, path := range []string{explicit, "auto"} {
-		out, err := shotResult(res, "hc1", path)
+		out, err := shotResult(res, "hc1", path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

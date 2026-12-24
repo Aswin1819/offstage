@@ -219,11 +219,14 @@ application per screen, and to close it when done.
 `screenshot` returns the image inline. With `path`, it writes the image to that
 file and returns the path as text, so the image stays out of the agent's
 context. `path: "auto"` writes `<cache dir>/offstage/shots/<screen>-<time>.png`.
+`ref` captures one element, `annotate` draws the ref of each control on the
+image, and `if_changed` sends no image when nothing changed.
 
 The agent reads a screen as text before it looks at an image. `snapshot`
 lists the elements of the screen, one per line, with a ref, a role, a name
 and screen coordinates. `act` clicks, types, presses keys, hovers or scrolls
-on a ref and returns what changed. `find` waits for an element by name or
+on a ref and returns what changed. `fill` replaces the text of a
+field. `find` waits for an element by name or
 value. The text comes from the first source that answers: the DevTools
 protocol (CDP), then AT-SPI, then OCR with tesseract. The first line of a
 snapshot names the source. For CDP-backed native app snapshots, launch an Electron app with
@@ -235,7 +238,9 @@ for it. GTK and Qt apps need the AT-SPI bus, and OCR needs `offstage setup`.
 ref: `click role=button name="Save"`, `type role=textbox name="Name" "text"`,
 `key ctrl+s`, `scroll LOC down`, `expect LOC visible`. One step per line. It
 stops at the first failure and replies `ok (N steps, X ms)` or `FAILED line
-N: ...`. A locator that matches no element or more than one fails. An `expect`
+N: ...`. A locator that matches no element or more than one fails.
+`in="Billing"` and `nth=2` tell look-alikes apart, and `try` before a step
+makes it optional. An `expect`
 line retries for `timeout_ms` (default 2000). It works on Linux (AT-SPI) and
 on Windows `windows-apps` screens (UI Automation), where `key` and `hover` are
 refused as for `act`.

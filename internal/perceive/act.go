@@ -38,7 +38,7 @@ type SnapOpts struct {
 // ActOp is one action on a ref.
 type ActOp struct {
 	Ref       string
-	Op        string // click, double_click, type, key, hover, scroll
+	Op        string // click, double_click, open, type, fill, key, hover, scroll
 	Text      string
 	Keys      []string
 	Direction string // scroll only, default "down"
@@ -91,9 +91,9 @@ func Snapshot(ctx context.Context, src Source, t *Table, o SnapOpts) (string, []
 }
 
 // SnapshotRev is Snapshot with a revision. The first line is "rev: N". N
-// counts the snapshots of the table. With since > 0 and since equal to the
-// last kept revision, read with the same mode, root and cap, the reply is the
-// diff against that outline. Any other since gets "since: unknown rev, full
+// counts the snapshots of the table. With since > 0 and since one of the last
+// maxOutlines revisions, read with the same mode, root and cap, the reply is
+// the diff against that outline. Any other since gets "since: unknown rev, full
 // outline" and the full outline.
 func SnapshotRev(ctx context.Context, src Source, t *Table, o SnapOpts, since int) (string, error) {
 	prev, known := t.outlineSince(since, o)
@@ -141,10 +141,28 @@ func Act(ctx context.Context, cl screen.Surface, src Source, t *Table, op ActOp)
 
 // open is click, then Return: a second double-click right after a view
 // change is often lost (seen in Thunar), and Return opens the selection.
-var ops = map[string]bool{"click": true, "double_click": true, "open": true, "type": true, "key": true, "hover": true, "scroll": true}
+var ops = map[string]bool{"click": true, "double_click": true, "open": true, "type": true, "fill": true, "key": true, "hover": true, "scroll": true}
 
 // ValidOp reports whether Act knows op.
 func ValidOp(op string) bool { return ops[op] }
+
+// editable are the roles whose text fill can replace.
+var editable = map[string]bool{"textbox": true, "searchbox": true, "combobox": true, "spinbutton": true}
+
+// checkFill refuses fill on a node that is not a writable text field. Select
+// all plus typing on anything else could overwrite or trigger other content.
+func checkFill(n Node) error {
+	if !editable[n.Role] {
+		return screen.Errf(screen.CodeUnsupported, "fill needs a text field; use click, then type",
+			"%s %q is not a text field", n.Role, n.Name)
+	}
+	for _, s := range []string{"disabled", "readonly"} {
+		if slices.Contains(n.States, s) {
+			return screen.Errf(screen.CodeUnsupported, "look at the screen for what enables it", "%s %q is %s", n.Role, n.Name, s)
+		}
+	}
+	return nil
+}
 
 // clicker is a Source that clicks a node through the application's own
 // action, without the pointer. It answers an error when it cannot.
@@ -190,6 +208,33 @@ func act(ctx context.Context, in inputter, src Source, t *Table, op ActOp) (Diff
 			if err == nil {
 				err = in.typeText(op.Text) // focused or not: the text goes out once
 			}
+		case op.Op == "fill":
+			click := func() error { return pressAt(ctx, in, n, func() error { return in.click(n.X, n.Y, 1) }) }
+			if err = click(); err != nil {
+				break
+			}
+			if !waitFocus(ctx, src, n.Key) {
+				if n, _, err = aim(ctx, src, n, op.Op); err != nil {
+					break
+				}
+				if err = click(); err != nil {
+					break
+				}
+				// Unlike type, fill replaces text: it must not run on another element.
+				if !waitFocus(ctx, src, n.Key) {
+					err = screen.Errf(screen.CodeUnsupported, "click the field, then use key ctrl+a and type",
+						"%s %q did not take the focus, so its text was not replaced", n.Role, n.Name)
+					break
+				}
+			}
+			if err = in.keys([]string{"ctrl+a"}); err != nil {
+				break
+			}
+			if op.Text == "" {
+				err = in.keys([]string{"BackSpace"})
+			} else {
+				err = in.typeText(op.Text) // replaces the selection
+			}
 		case op.Op == "key":
 			err = in.keys(op.Keys)
 		case op.Op == "hover":
@@ -222,7 +267,7 @@ func direction(op ActOp) string {
 // Path "atspi". Any other answer goes on with aim and send.
 func actWith(ctx context.Context, src Source, t *Table, op ActOp, direct func(n Node) error, send func(n Node, press bool) error) (Diff, error) {
 	if !ops[op.Op] {
-		return Diff{}, fmt.Errorf("unknown op %q (click, double_click, open, type, key, hover, scroll)", op.Op)
+		return Diff{}, fmt.Errorf("unknown op %q (click, double_click, open, type, fill, key, hover, scroll)", op.Op)
 	}
 	atFocus := op.Op == "key" || (op.Op == "type" && op.Ref == "")
 	old, ok := t.Lookup(op.Ref)
@@ -241,6 +286,11 @@ func actWith(ctx context.Context, src Source, t *Table, op ActOp, direct func(n 
 	if !atFocus { // the focus gets the input: the node is not touched
 		if n, err = resolve(old, fresh, before); err != nil {
 			return Diff{}, err
+		}
+		if op.Op == "fill" {
+			if err := checkFill(n); err != nil {
+				return Diff{}, err
+			}
 		}
 		if n.ActionOnly { // its coordinates are not reliable: no pointer input
 			if op.Op != "click" && op.Op != "double_click" && op.Op != "open" {
@@ -384,6 +434,20 @@ func waitFocus(ctx context.Context, src Source, key string) bool {
 		}
 	}
 	return false
+}
+
+// Fresh reads src and returns the node that ref names, with its box as it is
+// now. It hands out no refs, so those of the last snapshot stay valid.
+func Fresh(ctx context.Context, src Source, t *Table, ref string) (Node, error) {
+	old, ok := t.Lookup(ref)
+	if !ok {
+		return Node{}, screen.Errf(screen.CodeStaleRef, "take a new snapshot", "unknown ref %s", ref)
+	}
+	nodes, err := src.Nodes(ctx)
+	if err != nil {
+		return Node{}, err
+	}
+	return resolve(old, nodes, Filter(nodes, mode(src, ModeInteractive), ""))
 }
 
 // resolve finds old in the fresh read. A missing Key goes through

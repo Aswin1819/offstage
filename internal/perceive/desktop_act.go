@@ -60,6 +60,10 @@ func DesktopAct(ctx context.Context, p desktop.Pointer, d desktop.Desktop, wins 
 }
 
 func desktopAct(ctx context.Context, input func(addr string) inputter, wins []hypr.Client, src Source, t *Table, op ActOp) (string, error) {
+	if op.Op == "fill" {
+		return "", screen.Errf(screen.CodeUnsupported, "use type, or key ctrl+a and then type",
+			"fill is not available on the desktop: it would replace text in the human's own window")
+	}
 	path := ""
 	diff, err := actWith(ctx, src, t, op, nil, func(n Node, press bool) error {
 		var err error

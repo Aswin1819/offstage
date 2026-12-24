@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -65,6 +66,8 @@ type Server struct {
 	mutating         *mutationTarget // bound for one native call under mu
 	// tables holds one ref table per screen instance (tableKey), guarded by mu.
 	tables map[string]*perceive.Table
+	// shots holds the last screenshot per screen instance (tableKey), guarded by mu.
+	shots map[string]lastShot
 	// devtools holds one DevTools session per screen instance (tableKey), guarded by mu.
 	devtools map[string]*devtools.Session
 	// browsers holds one headless Browser per headless screen instance (tableKey), guarded by mu.
@@ -275,7 +278,7 @@ func textResult(v any) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}
 }
 
-func imageResult(res *screen.ShotResult, name string) *mcp.CallToolResult {
+func imageResult(res *screen.ShotResult, name string, extra map[string]any) *mcp.CallToolResult {
 	g := map[string]any{
 		"screen": name, "width": res.Width, "height": res.Height, "scale": res.Scale,
 		"screen_width": res.ScreenW, "screen_height": res.ScreenH, "region": res.Region,
@@ -285,6 +288,7 @@ func imageResult(res *screen.ShotResult, name string) *mcp.CallToolResult {
 		g["origin"], g["logical_per_pixel"] = res.Origin, res.LogicalPerPixel
 		g["note"] = "desktop coordinates are global logical pixels: x = origin[0] + (image_x/scale + region.x) * logical_per_pixel, same for y"
 	}
+	maps.Copy(g, extra)
 	geom, _ := json.Marshal(g)
 	return &mcp.CallToolResult{Content: []mcp.Content{
 		&mcp.ImageContent{Data: res.Data, MIMEType: res.MIME},
@@ -293,10 +297,10 @@ func imageResult(res *screen.ShotResult, name string) *mcp.CallToolResult {
 }
 
 // shotResult returns the capture inline, or writes it to path ("auto" picks
-// one in the cache dir) and returns the path as text.
-func shotResult(res *screen.ShotResult, name, path string) (*mcp.CallToolResult, error) {
+// one in the cache dir) and returns the path as text. extra joins the geometry.
+func shotResult(res *screen.ShotResult, name, path string, extra map[string]any) (*mcp.CallToolResult, error) {
 	if path == "" {
-		return imageResult(res, name), nil
+		return imageResult(res, name, extra), nil
 	}
 	if path == "auto" {
 		ext := "png"
@@ -315,10 +319,12 @@ func shotResult(res *screen.ShotResult, name, path string) (*mcp.CallToolResult,
 	if err := os.WriteFile(path, res.Data, 0o600); err != nil {
 		return nil, err
 	}
-	return textResult(map[string]any{
+	g := map[string]any{
 		"path": path, "bytes": len(res.Data), "mime": res.MIME, "screen": name,
 		"width": res.Width, "height": res.Height, "scale": res.Scale,
-	}), nil
+	}
+	maps.Copy(g, extra)
+	return textResult(g), nil
 }
 
 // afterAction optionally appends a screenshot to an action's result.
@@ -338,7 +344,7 @@ func (s *Server) afterAction(rec *registry.Screen, cl screen.Surface, want bool,
 	if err != nil {
 		return nil, err
 	}
-	out := imageResult(res, rec.Name)
+	out := imageResult(res, rec.Name, nil)
 	noteVerdict(out, ver)
 	return out, nil
 }
@@ -382,14 +388,17 @@ type closeIn struct {
 }
 
 type shotIn struct {
-	Screen   string       `json:"screen,omitempty" jsonschema:"optional with one screen"`
-	Scale    float64      `json:"scale,omitempty" jsonschema:"0.25 to 1 (default 1); the reply gives the scale used"`
-	Region   *screen.Rect `json:"region,omitempty" jsonschema:"rectangle in screen pixels"`
-	Format   string       `json:"format,omitempty" jsonschema:"png (default) or jpeg"`
-	Cursor   *bool        `json:"cursor,omitempty" jsonschema:"draw the pointer (default true)"`
-	SettleMs int          `json:"settle_ms,omitempty" jsonschema:"ms to wait before capturing (default 0)"`
-	Window   string       `json:"window,omitempty" jsonschema:"screen desktop: window address from desktop_windows. windows-apps: window id from windows (default newest)"`
-	Path     string       `json:"path,omitempty" jsonschema:"file to write, no inline image; auto picks a cache path"`
+	Screen    string       `json:"screen,omitempty" jsonschema:"optional with one screen"`
+	Scale     float64      `json:"scale,omitempty" jsonschema:"0.25 to 1 (default 1); the reply gives the scale used"`
+	Region    *screen.Rect `json:"region,omitempty" jsonschema:"rectangle in screen pixels"`
+	Format    string       `json:"format,omitempty" jsonschema:"png (default) or jpeg"`
+	Cursor    *bool        `json:"cursor,omitempty" jsonschema:"draw the pointer (default true)"`
+	SettleMs  int          `json:"settle_ms,omitempty" jsonschema:"ms to wait before capturing (default 0)"`
+	Window    string       `json:"window,omitempty" jsonschema:"screen desktop: window address from desktop_windows. windows-apps: window id from windows (default newest)"`
+	Path      string       `json:"path,omitempty" jsonschema:"file to write, no inline image; auto picks a cache path"`
+	Ref       string       `json:"ref,omitempty" jsonschema:"capture only this element of the last snapshot, plus a margin"`
+	Annotate  bool         `json:"annotate,omitempty" jsonschema:"draw a box and its ref (for act) on each control"`
+	IfChanged bool         `json:"if_changed,omitempty" jsonschema:"no image when the pixels equal your last screenshot of this view; else the reply adds changed_region"`
 }
 
 type clickIn struct {
@@ -735,6 +744,7 @@ func (s *Server) screenDestroy(in screenIn) (*mcp.CallToolResult, error) {
 	}
 	screen.CloseConn(rec.Name)
 	s.dropTable(rec)
+	s.dropShot(rec)
 	s.dropDevtools(rec)
 	s.dropBrowser(rec)
 	if b := s.bare[tableKey(rec)]; b != nil {
@@ -945,32 +955,12 @@ func (s *Server) screenshot(in shotIn) (*mcp.CallToolResult, error) {
 		o.MaxBytes = math.MaxInt32 // a file has no inline size budget, so png never falls back to jpeg
 	}
 	if desktop.IsDesktop(in.Screen) {
+		if in.Ref != "" || in.Annotate || in.IfChanged {
+			return nil, screen.Errf(screen.CodeUnsupported, "use region or window", "ref, annotate and if_changed work on agent screens, not on the desktop")
+		}
 		return s.desktopShot(in.Window, in.SettleMs, in.Path, o)
 	}
-	rec, cl, err := s.resolve(in.Screen, true)
-	if err != nil {
-		return nil, err
-	}
-	if in.SettleMs > 0 {
-		time.Sleep(time.Duration(min(in.SettleMs, 10000)) * time.Millisecond)
-	}
-	var res *screen.ShotResult
-	if appsWindow {
-		if rec.Kind != screen.KindApps {
-			return nil, noWindow(in.Screen, in.Window)
-		}
-		img, err := s.appsShot(rec, in.Window)
-		if err != nil {
-			return nil, err
-		}
-		res, err = screen.ShotImage(img, o)
-	} else {
-		res, err = screen.Shot(cl, o)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return shotResult(res, rec.Name, in.Path)
+	return s.screenShot(in, o)
 }
 
 func (s *Server) click(in clickIn) (*mcp.CallToolResult, error) {

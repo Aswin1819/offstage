@@ -259,3 +259,59 @@ func TestStepsWaitForLocator(t *testing.T) {
 		t.Fatalf("%d actions ran, want 2", len(*calls))
 	}
 }
+
+func TestStepsFill(t *testing.T) {
+	env, _, calls := newStepEnv(t, perceive.Node{Key: "atspi:1:/name", Role: "textbox", Name: "Name", X: 9, Y: 9})
+	if why := runScript(t, env, "fill role=textbox name=\"Name\" \"Ada\"\nfill name=\"Name\" \"\"", time.Second); why != "" {
+		t.Fatal(why)
+	}
+	if c := *calls; len(c) != 2 || c[0].Op != "fill" || c[0].Text != "Ada" || c[0].Ref == "" || c[1].Text != "" {
+		t.Errorf("calls = %+v", c)
+	}
+}
+
+func TestStepsTry(t *testing.T) {
+	env, _, calls := newStepEnv(t, button("save", "Save"))
+	var skipped []int
+	env.skipped = &skipped
+	start := time.Now()
+	if why := runScript(t, env, "try click name=\"Accept cookies\"\ntry click name=\"Save\"\nexpect name=\"Saved\" visible", 10*time.Second); why != "" {
+		t.Fatal(why)
+	}
+	if len(*calls) != 1 || len(skipped) != 1 || skipped[0] != 1 {
+		t.Errorf("%d calls, skipped %v", len(*calls), skipped)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("an absent optional element cost %s", took)
+	}
+	if got := okLine(3, 40*time.Millisecond, []int{1, 7}); got != "ok (3 steps, 40 ms); skipped, element absent: line 1, 7" {
+		t.Errorf("ok line %q", got)
+	}
+}
+
+// try forgives an absent element only: an ambiguous one is still a mistake.
+func TestStepsTryAmbiguousFails(t *testing.T) {
+	env, _, calls := newStepEnv(t, button("a", "Save"), button("b", "Save"))
+	why := runScript(t, env, `try click name="Save"`, time.Second)
+	if !strings.Contains(why, "duplicate: 2 elements match") || !strings.Contains(why, "nth=2") || len(*calls) != 0 {
+		t.Errorf("why = %q", why)
+	}
+	if why = runScript(t, env, `click name="Save" nth=2`, time.Second); why != "" || len(*calls) != 1 {
+		t.Errorf("nth=2: %q", why)
+	}
+}
+
+func TestStepsFailureSaysWhatRan(t *testing.T) {
+	env, _, _ := newStepEnv(t, button("save", "Save"))
+	if why := runScript(t, env, "click name=\"Save\"\nclick name=\"Nope\"\nkey Return", 20*time.Millisecond); !strings.HasSuffix(why, "\npassed 1 of 3 steps") {
+		t.Errorf("why = %q", why)
+	}
+}
+
+func TestParseTryAndFillErrors(t *testing.T) {
+	for _, s := range []string{"try", "try key Return", `try type "x"`, `try expect name="A" visible`, `try try click name="A"`, `fill "x"`, `fill name="A"`} {
+		if _, err := parseSteps(s); err == nil || !strings.HasPrefix(err.Error(), "FAILED line 1: ") {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+}

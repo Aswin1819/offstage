@@ -16,12 +16,22 @@ type Table struct {
 	refs map[string]string // Key to ref
 	last map[string]Node   // ref to node, from the last Assign
 	src  string            // source name of the last Snapshot or Find, "" before
-	// rev counts SnapshotRev calls. outline is the last one, kept with the
-	// scope it was read with, so that since never diffs two different views.
-	rev     int
-	outline []Node
-	scope   string
+	// rev counts SnapshotRev calls. outlines holds the last maxOutlines of
+	// them, oldest first, each with the scope it was read with, so that since
+	// never diffs two different views.
+	rev      int
+	outlines []outline
 }
+
+// outline is what one snapshot showed.
+type outline struct {
+	rev   int
+	scope string
+	nodes []Node
+}
+
+// maxOutlines is how many revisions since can go back to.
+const maxOutlines = 8
 
 // SetSource records the name of the source that the last read came from.
 func (t *Table) SetSource(name string) {
@@ -207,17 +217,22 @@ func (t *Table) keepOutline(nodes []Node, o SnapOpts) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.rev++
-	t.outline, t.scope = append([]Node(nil), nodes...), outlineScope(o)
+	if len(t.outlines) == maxOutlines {
+		t.outlines = append(t.outlines[:0], t.outlines[1:]...)
+	}
+	t.outlines = append(t.outlines, outline{rev: t.rev, scope: outlineScope(o), nodes: append([]Node(nil), nodes...)})
 	return t.rev
 }
 
-// outlineSince returns the kept outline when rev is the last revision and o
-// reads the same view.
+// outlineSince returns the outline of rev when it is still kept and o reads
+// the same view.
 func (t *Table) outlineSince(rev int, o SnapOpts) ([]Node, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if rev <= 0 || rev != t.rev || t.scope != outlineScope(o) {
-		return nil, false
+	for _, k := range t.outlines {
+		if k.rev == rev && k.scope == outlineScope(o) {
+			return k.nodes, true
+		}
 	}
-	return t.outline, true
+	return nil, false
 }

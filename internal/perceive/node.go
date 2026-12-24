@@ -60,6 +60,18 @@ var interactive = map[string]bool{
 // Interactive reports whether role is a control, a landmark or a heading.
 func Interactive(role string) bool { return interactive[role] }
 
+// structural are the interactive roles that hold or title other elements.
+var structural = map[string]bool{
+	"heading": true, "banner": true, "navigation": true, "main": true, "complementary": true, "contentinfo": true,
+	"dialog": true, "alertdialog": true, "search": true, "form": true, "region": true, "listbox": true,
+}
+
+// Control reports whether n is something to act on: a control, or a text that
+// OCR read, but not a landmark or a heading.
+func Control(n Node) bool {
+	return isOCRKey(n.Key) || (Interactive(n.Role) && !structural[n.Role])
+}
+
 // Filter keeps the node rootKey and its descendants when rootKey is not
 // empty, then keeps only the interactive nodes in ModeInteractive. ModeInteractive
 // also drops an AT-SPI or UIA node that only repeats its parent (see decorative).

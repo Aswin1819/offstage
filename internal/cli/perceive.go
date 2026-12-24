@@ -19,7 +19,7 @@ import (
 
 const perceiveTimeout = 30 * time.Second
 
-var actOps = []string{"click", "double_click", "open", "type", "key", "hover", "scroll"}
+var actOps = []string{"click", "double_click", "open", "type", "fill", "key", "hover", "scroll"}
 
 // tableFile is the CLI's ref table of one screen, kept between two calls.
 type tableFile struct {
@@ -132,7 +132,7 @@ func runAct(e *Env) int {
 	switch op.Op {
 	case "key":
 		op.Keys = args[2:]
-	case "type":
+	case "type", "fill":
 		op.Text = strings.Join(args[2:], " ")
 	case "scroll":
 		if len(args) > 2 {
@@ -213,5 +213,10 @@ func runFind(e *Env) int {
 		return e.fail(err)
 	}
 	fmt.Fprintln(e.Stdout, perceive.RenderMatches(nodes))
+	if len(nodes) == 0 {
+		if near := perceive.NearMisses(t, expr); len(near) > 0 {
+			fmt.Fprintln(e.Stdout, "nearest: "+strings.Join(near, ", "))
+		}
+	}
 	return ExitOK
 }

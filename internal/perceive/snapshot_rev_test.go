@@ -45,7 +45,7 @@ func TestSnapshotSinceReturnsDiff(t *testing.T) {
 
 func TestSnapshotSinceUnknownRev(t *testing.T) {
 	ctx := context.Background()
-	for name, since := range map[string]int{"older": 1, "future": 9, "negative": -1} {
+	for name, since := range map[string]int{"future": 9, "negative": -1} {
 		src, tb := revSource(), NewTable()
 		SnapshotRev(ctx, src, tb, SnapOpts{}, 0)
 		SnapshotRev(ctx, src, tb, SnapOpts{}, 0) // rev 2
@@ -72,5 +72,26 @@ func TestSnapshotHeaderExtra(t *testing.T) {
 	out, err := SnapshotRev(context.Background(), src, NewTable(), SnapOpts{HeaderExtra: "windows=0xa,0xb"}, 0)
 	if err != nil || !strings.HasPrefix(out, "rev: 1\nsource=atspi nodes=1 truncated=false windows=0xa,0xb\n") {
 		t.Fatalf("%v %q", err, out)
+	}
+}
+
+// A revision that is not the last one still gives a diff, until it leaves the history.
+func TestSnapshotSinceOlderRevs(t *testing.T) {
+	src, tb := revSource(), NewTable()
+	ctx := context.Background()
+	SnapshotRev(ctx, src, tb, SnapOpts{}, 0) // rev 1: Save, Open
+	SnapshotRev(ctx, src, tb, SnapOpts{}, 0) // rev 2: Save, Close
+	out, err := SnapshotRev(ctx, src, tb, SnapOpts{}, 1)
+	if want := "rev: 3\n- removed: e2 (1)\n+ [e3] button \"Close\" (3,3)"; err != nil || out != want {
+		t.Fatalf("%v got %q want %q", err, out, want)
+	}
+	for range maxOutlines {
+		SnapshotRev(ctx, src, tb, SnapOpts{}, 0)
+	}
+	if len(tb.outlines) != maxOutlines {
+		t.Errorf("%d outlines kept, want %d", len(tb.outlines), maxOutlines)
+	}
+	if out, _ = SnapshotRev(ctx, src, tb, SnapOpts{}, 3); !strings.Contains(out, "since: unknown rev, full outline") {
+		t.Errorf("a dropped rev gave %q", out)
 	}
 }

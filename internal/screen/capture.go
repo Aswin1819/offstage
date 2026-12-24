@@ -28,6 +28,9 @@ type ShotOptions struct {
 	Cursor   bool
 	MaxSide  int // hard cap per side, default 2000
 	MaxBytes int // encoded size above which png falls back to jpeg, default 1 MiB
+	// Marks are drawn after the crop and the scale, so that their labels
+	// stay readable in a small image.
+	Marks []Mark
 }
 
 // ShotResult is an encoded capture with its geometry.
@@ -59,12 +62,13 @@ func Shot(cl Surface, o ShotOptions) (*ShotResult, error) {
 // ShotImage crops, scales within the budget and encodes a capture.
 func ShotImage(img *image.RGBA, o ShotOptions) (*ShotResult, error) {
 	res := &ShotResult{ScreenW: img.Bounds().Dx(), ScreenH: img.Bounds().Dy(), Scale: 1}
+	capture, origin := img, image.Point{}
 	if o.Region != nil {
 		r := image.Rect(o.Region.X, o.Region.Y, o.Region.X+o.Region.W, o.Region.Y+o.Region.H).Intersect(img.Bounds())
 		if r.Empty() {
 			return nil, fmt.Errorf("region %+v is outside the %dx%d screen", *o.Region, res.ScreenW, res.ScreenH)
 		}
-		img = cropRGBA(img, r)
+		img, origin = cropRGBA(img, r), r.Min
 		res.Region = o.Region
 	}
 	scale := o.Scale
@@ -82,6 +86,12 @@ func ShotImage(img *image.RGBA, o ShotOptions) (*ShotResult, error) {
 	if scale < 1 {
 		dw, dh := max(1, int(float64(w)*scale+0.5)), max(1, int(float64(h)*scale+0.5))
 		img = resizeBox(img, dw, dh)
+	}
+	if len(o.Marks) > 0 {
+		if img == capture { // the caller keeps its capture clean
+			img = cropRGBA(img, img.Bounds())
+		}
+		drawMarks(img, o.Marks, origin, scale)
 	}
 	res.Width, res.Height, res.Scale = img.Bounds().Dx(), img.Bounds().Dy(), scale
 
@@ -124,6 +134,15 @@ func ShotImage(img *image.RGBA, o ShotOptions) (*ShotResult, error) {
 	}
 	res.Data = buf.Bytes()
 	return res, nil
+}
+
+// Crop returns a copy of the part of img inside r, nil when they do not meet.
+func Crop(img *image.RGBA, r Rect) *image.RGBA {
+	c := image.Rect(r.X, r.Y, r.X+r.W, r.Y+r.H).Intersect(img.Bounds())
+	if c.Empty() {
+		return nil
+	}
+	return cropRGBA(img, c)
 }
 
 func cropRGBA(src *image.RGBA, r image.Rectangle) *image.RGBA {
@@ -184,17 +203,23 @@ func DiffPixels(a, b *image.RGBA, skip ...image.Rectangle) (changed int, bbox im
 	}
 	const tolerance = 12
 	w, r := a.Rect.Dx(), a.Rect
-	for i := 0; i < len(a.Pix); i += 4 {
-		for k := 0; k < 3; k++ {
-			d := int(a.Pix[i+k]) - int(b.Pix[i+k])
-			if d > tolerance || d < -tolerance {
-				p := image.Pt(r.Min.X+(i/4)%w, r.Min.Y+(i/4)/w)
-				if inAny(skip, p) {
+	for y := 0; y*w*4 < len(a.Pix); y++ {
+		ra, rb := a.Pix[y*w*4:min((y+1)*w*4, len(a.Pix))], b.Pix[y*w*4:min((y+1)*w*4, len(b.Pix))]
+		if bytes.Equal(ra, rb) { // most rows of two frames in a row are the same
+			continue
+		}
+		for i := 0; i < len(ra); i += 4 {
+			for k := 0; k < 3; k++ {
+				d := int(ra[i+k]) - int(rb[i+k])
+				if d > tolerance || d < -tolerance {
+					p := image.Pt(r.Min.X+i/4, r.Min.Y+y)
+					if inAny(skip, p) {
+						break
+					}
+					changed++
+					bbox = bbox.Union(image.Rectangle{Min: p, Max: p.Add(image.Pt(1, 1))})
 					break
 				}
-				changed++
-				bbox = bbox.Union(image.Rectangle{Min: p, Max: p.Add(image.Pt(1, 1))})
-				break
 			}
 		}
 	}

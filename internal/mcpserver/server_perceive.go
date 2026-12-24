@@ -24,14 +24,14 @@ type snapIn struct {
 	MaxNodes int    `json:"max_nodes,omitempty" jsonschema:"max elements, default 300"`
 	Source   string `json:"source,omitempty" jsonschema:"auto (default), cdp, atspi, ocr, mixed (the tree plus OCR labels it lacks: icon views, terminals, canvas), or uia (windows-apps)"`
 	Window   string `json:"window,omitempty" jsonschema:"screen desktop: window address; default all windows on visible workspaces"`
-	Since    int    `json:"since,omitempty" jsonschema:"rev of an earlier snapshot: return only what changed since"`
+	Since    int    `json:"since,omitempty" jsonschema:"rev of one of the last 8 snapshots: return only what changed since"`
 }
 
 type actIn struct {
 	Ack             string   `json:"ack,omitempty" jsonschema:"reason for an ack_required block"`
 	Screen          string   `json:"screen,omitempty"`
 	Ref             string   `json:"ref,omitempty" jsonschema:"element; key goes to the focused element, and so does type without a ref"`
-	Op              string   `json:"op" jsonschema:"click, double_click, open (click then Return: opens a file or folder), type, key, hover or scroll"`
+	Op              string   `json:"op" jsonschema:"click, double_click, open (click then Return: opens a file or folder), type, fill (replaces the text of a field), key, hover or scroll"`
 	Text            string   `json:"text,omitempty"`
 	Keys            []string `json:"keys,omitempty"`
 	Direction       string   `json:"direction,omitempty"`
@@ -39,7 +39,7 @@ type actIn struct {
 	Window          string   `json:"window,omitempty" jsonschema:"screen desktop: window of the snapshot"`
 	Verify          *bool    `json:"verify,omitempty" jsonschema:"see act"`
 	MaxChanges      int      `json:"max_changes,omitempty" jsonschema:"max added and max removed diff lines, each (default 50; negative all); the rest is +N more"`
-	Expect          string   `json:"expect,omitempty" jsonschema:"check lines run after the action: LOC CHECK, e.g. role=button name=\"Save\" enabled; checks: visible hidden enabled disabled checked unchecked focused count N text= value~"`
+	Expect          string   `json:"expect,omitempty" jsonschema:"check lines run after the action: LOC CHECK, e.g. role=button name=\"Save\" enabled; LOC also takes in=\"Container\" and nth=2; checks: visible hidden enabled disabled checked unchecked focused count N text= value~"`
 }
 
 type findIn struct {
@@ -231,7 +231,7 @@ func (s *Server) actContext(parent context.Context, in actIn) (*mcp.CallToolResu
 		return nil, fmt.Errorf("ref must not be empty: take it from snapshot or find")
 	}
 	if !perceive.ValidOp(in.Op) {
-		return nil, fmt.Errorf("unknown op %q (click, double_click, type, key, hover, scroll)", in.Op)
+		return nil, fmt.Errorf("unknown op %q (click, double_click, open, type, fill, key, hover, scroll)", in.Op)
 	}
 	lines, err := perceive.ParseExpect(in.Expect)
 	if err != nil {
@@ -362,7 +362,13 @@ func (s *Server) find(in findIn) (*mcp.CallToolResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return plain(perceive.RenderMatches(nodes)), nil
+	out := perceive.RenderMatches(nodes)
+	if len(nodes) == 0 {
+		if near := perceive.NearMisses(t, in.Text); len(near) > 0 {
+			out += "\nnearest: " + strings.Join(near, ", ")
+		}
+	}
+	return plain(out), nil
 }
 
 // readPageTimeout bounds one read_page call: up to 30 scroll steps.
