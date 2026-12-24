@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +59,7 @@ func (s *Server) registerBare(ctx context.Context, srv *mcp.Server) error {
 		}
 		props["screen"] = map[string]any{"type": "string", "description": "owned offstage cage screen for a visible browser; omit for headless"}
 		copy.InputSchema = schema
+		copy.OutputSchema = nil // replies are text, see briefReply
 		_, hasWindow := props["window"]
 		if hasWindow {
 			props["window"] = map[string]any{"type": "boolean", "description": "Managed by offstage: pass screen to show the browser in a cage; headless otherwise"}
@@ -72,9 +76,10 @@ func (s *Server) registerBare(ctx context.Context, srv *mcp.Server) error {
 			var entry *audit.Entry
 			// The timer starts before any wait, so the journal shows queue time.
 			start := time.Now()
+			var full *mcp.CallToolResult // the timeline keeps the reply of Bare, not the brief one
 			defer func() {
 				if entry != nil {
-					s.recordTimeline(*entry, result)
+					s.recordTimeline(*entry, full)
 				}
 			}()
 			var args map[string]any
@@ -84,10 +89,12 @@ func (s *Server) registerBare(ctx context.Context, srv *mcp.Server) error {
 			if args == nil {
 				args = map[string]any{}
 			}
+			_, sized := args["max_chars"] // the caller chose the size: cut nothing
 			metadata := timelineMetadata(args)
 			journal := journalEntries(original, args)
 			result, err = s.callBare(ctx, original, args, hasWindow)
 			normalizeBareResult(original, result)
+			full = result
 			// The audit keeps only the code of err, never its text.
 			failed := err
 			if err == nil && result != nil && result.IsError {
@@ -112,7 +119,7 @@ func (s *Server) registerBare(ctx context.Context, srv *mcp.Server) error {
 				msg = logBlock(recordedEntry, err, result)
 			}
 			autoReport(recordedEntry, msg, []*Server{s})
-			return result, err
+			return briefReply(original, result, !sized && args["diff"] != false), err
 		})
 	}
 	s.applyProfile(srv)
@@ -348,6 +355,94 @@ func normalizeBareResult(name string, result *mcp.CallToolResult) {
 		// Bare's act sends a status object; the receipt and diff are only in the text block.
 		sc["text"] = text
 	}
+}
+
+// maxDiffLines is how many element lines of a page diff reach the agent.
+const maxDiffLines = 40
+
+var (
+	diffLine    = regexp.MustCompile(`^\s*\*?\[e\d+\] `)
+	moreRemoved = regexp.MustCompile(`… (\d+) more removed`)
+)
+
+// briefReply returns what the agent reads of a Bare reply: the text only. The
+// structured content holds the same text again, plus a second list of the
+// refs, and clients show it instead of the text. A status that the text does
+// not tell becomes one line. fold also cuts a long page diff.
+func briefReply(tool string, res *mcp.CallToolResult, fold bool) *mcp.CallToolResult {
+	if res == nil {
+		return nil
+	}
+	sc, ok := res.StructuredContent.(map[string]any)
+	if !ok {
+		return res
+	}
+	switch tool {
+	case "open", "act", "step", "run_steps", "run_suite", "close":
+	default:
+		return res
+	}
+	text := textResultText(res)
+	if text == "" {
+		return res
+	}
+	brief := *res
+	brief.StructuredContent = nil
+	short := text
+	if fold {
+		short = foldDiff(text)
+	}
+	var notes []string
+	if v, _ := sc["action_status"].(string); v != "" && v != "completed" {
+		notes = append(notes, "action: "+v)
+	}
+	if v, _ := sc["page_status"].(string); v != "" && v != "ready" {
+		notes = append(notes, "page: "+v)
+	}
+	if v, _ := sc["verification"].(string); v != "" && v != "not_requested" && !strings.Contains(text, "verification:") {
+		notes = append(notes, "verification: "+v)
+	}
+	if len(notes) > 0 {
+		short += "\n" + strings.Join(notes, ", ")
+	}
+	brief.Content = append([]mcp.Content(nil), res.Content...)
+	for i, c := range brief.Content {
+		if _, ok := c.(*mcp.TextContent); ok {
+			brief.Content[i] = &mcp.TextContent{Text: short}
+			break
+		}
+	}
+	return &brief
+}
+
+// foldDiff keeps the first maxDiffLines element lines of a reply and counts
+// the rest, and gives the number of a long list of removed refs: a removed
+// ref answers with a clear error when it is used.
+func foldDiff(text string) string {
+	var out []string
+	seen, at := 0, 0
+	for _, l := range strings.Split(text, "\n") {
+		if diffLine.MatchString(l) {
+			if seen++; seen > maxDiffLines {
+				continue
+			}
+			at = len(out) + 1
+		} else if list, ok := strings.CutPrefix(l, "removed: "); ok {
+			n := strings.Count(list, ",") + 1
+			if m := moreRemoved.FindStringSubmatch(list); m != nil {
+				more, _ := strconv.Atoi(m[1])
+				n += more
+			}
+			if n > 5 {
+				l = fmt.Sprintf("removed: %d refs", n)
+			}
+		}
+		out = append(out, l)
+	}
+	if seen > maxDiffLines {
+		out = slices.Insert(out, at, fmt.Sprintf("… %d more lines: browser_find, or browser_snapshot for the whole outline", seen-maxDiffLines))
+	}
+	return strings.Join(out, "\n")
 }
 
 // dropJSONCopy removes the text blocks after the first that only repeat the
