@@ -57,6 +57,7 @@ type cdpSource struct {
 	c        caller
 	types    []string
 	closer   func() error
+	trace    *tracer // nil without a real connection
 	mu       sync.Mutex
 	sessions map[string]*cdpSession // by targetId
 	last     map[string]Node        // by Key, from the last Nodes
@@ -70,12 +71,13 @@ var errNoOwner = &cdpError{Message: "no attached session owns the frame"}
 
 // NewCDP dials the browser websocket that /json/version names on port.
 func NewCDP(ctx context.Context, port int) (Source, error) {
-	c, err := cdp.Dial(ctx, port, nil)
+	trace := newTracer()
+	c, err := cdp.Dial(ctx, port, trace.onEvent)
 	if err != nil {
 		return nil, screen.Errf(screen.CodeCDP, cdpHint, "%v", err)
 	}
 	s := newCDPWith(c, cdpTargetTypes).(*cdpSource)
-	s.closer = c.Close
+	s.closer, s.trace = c.Close, trace
 	return s, nil
 }
 

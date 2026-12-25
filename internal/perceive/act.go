@@ -19,6 +19,7 @@ var (
 	settleQuiet      = 150 * time.Millisecond
 	settleFirstQuiet = time.Second // quiet before the first change: a navigation commits late
 	settleTimeout    = 3 * time.Second
+	settleProbe      = 200 * time.Millisecond // unchanged for this long: ask whether the page is idle
 	findPoll         = 250 * time.Millisecond
 	typeFocusWait    = time.Second           // how long type waits for the clicked field to report focused
 	pointerSettle    = 80 * time.Millisecond // between the move and the press: Chrome drops a press that comes with the first enter
@@ -236,6 +237,20 @@ func actWith(ctx context.Context, src Source, t *Table, op ActOp, direct func(n 
 	}
 	before := Filter(fresh, m, "")
 	t.fillRefs(before) // so that the removed lines of the diff carry their refs
+	var idle func(context.Context) bool
+	if w, ok := src.(idleWatcher); ok {
+		if end := w.WatchIdle(ctx, op.Op); end != nil {
+			ended := false
+			idle = func(ctx context.Context) bool { ended = true; return end(ctx) }
+			// An early change or an error leaves the watch open: end it, or the
+			// next act on this source cannot start its own.
+			defer func() {
+				if !ended {
+					go end(context.WithoutCancel(ctx))
+				}
+			}()
+		}
+	}
 	var n Node
 	press, done := false, false
 	if !atFocus { // the focus gets the input: the node is not touched
@@ -261,7 +276,7 @@ func actWith(ctx context.Context, src Source, t *Table, op ActOp, direct func(n 
 		}
 	}
 
-	after, err := settle(ctx, src, m, before)
+	after, err := settle(ctx, src, m, before, idle)
 	if err != nil {
 		return Diff{}, err
 	}
@@ -421,12 +436,16 @@ func resolve(old Node, fresh, filtered []Node) (Node, error) {
 // until settleTimeout. The quiet time counts from the start of the last read
 // that saw a change. A timeout returns the last read. A source that can read
 // its tree without positions does so while it waits, and reads them once at
-// the end.
-func settle(ctx context.Context, src Source, m Mode, prev []Node) ([]Node, error) {
+// the end. When nothing has changed for settleProbe, idle, if not nil, is
+// asked once whether the page has work left; if it has none, the wait ends.
+// A click moves the focus before the page answers it, so with idle a change of
+// the focus alone does not count as the change to wait for.
+func settle(ctx context.Context, src Source, m Mode, prev []Node, idle func(context.Context) bool) ([]Node, error) {
 	start := time.Now()
 	changed := start
 	quiet := settleFirstQuiet
 	read, bare := treeOf(src)
+	watched := idle != nil
 	for next := start; ; {
 		next = next.Add(settlePoll)
 		select {
@@ -443,11 +462,17 @@ func settle(ctx context.Context, src Source, m Mode, prev []Node) ([]Node, error
 			return nil, err
 		default:
 			cur := Filter(nodes, m, "")
-			if !DiffNodes(prev, cur).Empty() {
+			if d := DiffNodes(prev, cur); !d.Empty() && !(watched && focusOnly(d)) {
 				changed = readAt
 				quiet = settleQuiet
 			}
 			prev = cur
+		}
+		if idle != nil && changed.Equal(start) && time.Since(start) >= settleProbe {
+			if idle(ctx) {
+				quiet = 0
+			}
+			idle, next = nil, time.Now()
 		}
 		if now := time.Now(); now.Sub(changed) >= quiet || now.Sub(start) >= settleTimeout {
 			if !bare {
@@ -460,6 +485,17 @@ func settle(ctx context.Context, src Source, m Mode, prev []Node) ([]Node, error
 			return Filter(nodes, m, ""), nil
 		}
 	}
+}
+
+// focusOnly reports whether d holds nothing but a move of the focus.
+func focusOnly(d Diff) bool {
+	unfocused := func(states []string) []string {
+		return slices.DeleteFunc(slices.Clone(states), func(s string) bool { return s == "focused" })
+	}
+	return len(d.Added) == 0 && len(d.Removed) == 0 && !slices.ContainsFunc(d.Changed, func(c Change) bool {
+		return c.Before.Name != c.After.Name || c.Before.Value != c.After.Value ||
+			!sameStates(unfocused(c.Before.States), unfocused(c.After.States))
+	})
 }
 
 func isStale(err error) bool {
